@@ -1,0 +1,195 @@
+// Thumbtack leads, shared by the admin page and the API.
+// Event format: the "webhooks" section of https://api.thumbtack.com/docs/thumbtack_api_latest.json
+
+export const LEAD_STATUSES = ['open', 'booked', 'done', 'lost'] as const;
+export type LeadStatus = (typeof LEAD_STATUSES)[number];
+
+export interface Attachment {
+  name: string;
+  url: string;
+}
+
+export interface Message {
+  id: string;
+  from: 'customer' | 'business';
+  text: string;
+  sentAt: string;
+  attachments: Attachment[];
+}
+
+export interface Lead {
+  /** Thumbtack negotiationID. */
+  id: string;
+  name: string;
+  phone: string;
+  category: string;
+  description: string;
+  address: string;
+  details: { question: string; answer: string }[];
+  /** Times the customer proposed or booked: ISO start and, when known, end. */
+  times: { start: string; end: string }[];
+  attachments: Attachment[];
+  estimate: string;
+  leadPrice: string;
+  createdAt: string;
+  messages: Message[];
+  status: LeadStatus;
+  /** When the owner last dealt with the lead here. Thumbtack may not send us our own replies. */
+  answeredAt: string;
+}
+
+export interface Review {
+  id: string;
+  leadId: string;
+  name: string;
+  rating: number;
+  text: string;
+  createdAt: string;
+}
+
+export interface LeadData {
+  leads: Lead[];
+  reviews: Review[];
+  lastEventAt: string;
+}
+
+export const emptyLeadData = (): LeadData => ({ leads: [], reviews: [], lastEventAt: '' });
+
+export type LeadEvent =
+  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt'> }
+  | { kind: 'message'; leadId: string; name: string; message: Message }
+  | { kind: 'review'; review: Review }
+  | { kind: 'ignored' };
+
+type Raw = Record<string, unknown>;
+const obj = (v: unknown): Raw => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Raw) : {});
+const arr = (v: unknown): Raw[] => (Array.isArray(v) ? v.slice(0, 100).map(obj) : []);
+const str = (v: unknown, max = 300): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+// IDs are 64-bit, so they only survive JSON as strings.
+const id = (v: unknown): string => (typeof v === 'string' && /^[\w-]{1,64}$/.test(v) ? v : '');
+const time = (v: unknown): string => {
+  const t = typeof v === 'string' ? Date.parse(v) : NaN;
+  return Number.isNaN(t) ? '' : new Date(t).toISOString();
+};
+const files = (v: unknown): Attachment[] =>
+  arr(v)
+    .map((a) => ({ name: str(a.fileName) || str(a.description) || 'Файл', url: str(a.url, 2000) }))
+    .filter((a) => a.url.startsWith('https://'));
+
+function parseTimes(request: Raw): Lead['times'] {
+  const booking = obj(request.booking);
+  const start = time(booking.start);
+  if (start) {
+    const minutes = typeof booking.duration === 'number' ? booking.duration : 0;
+    return [{ start, end: minutes > 0 ? new Date(Date.parse(start) + minutes * 60_000).toISOString() : '' }];
+  }
+  return arr(request.proposedTimes)
+    .map((t) => ({ start: time(t.start), end: time(t.end) }))
+    .filter((t) => t.start);
+}
+
+/** Reads a Thumbtack webhook body. Null means it isn't in the format we know. */
+export function parseEvent(body: unknown, now: string): LeadEvent | null {
+  const type = str(obj(obj(body).event).eventType).toLowerCase();
+  const data = obj(obj(body).data);
+  const leadId = id(data.negotiationID);
+
+  if (type.startsWith('negotiationcreated')) {
+    if (!leadId) return null;
+    const customer = obj(data.customer);
+    const request = obj(data.request);
+    const place = obj(request.location);
+    const estimate = obj(data.estimate);
+    return {
+      kind: 'lead',
+      lead: {
+        id: leadId,
+        name: [str(customer.firstName, 100), str(customer.lastName, 100)].filter(Boolean).join(' ') || 'Без имени',
+        phone: str(customer.phone, 40),
+        category: str(obj(request.category).name),
+        description: str(request.description, 5000),
+        address: [place.address1, place.address2, place.city, [str(place.state), str(place.zipCode)].filter(Boolean).join(' ')]
+          .map((p) => str(p)).filter(Boolean).join(', '),
+        details: arr(request.details)
+          .map((d) => ({ question: str(d.question), answer: str(d.answer, 2000) }))
+          .filter((d) => d.answer),
+        times: parseTimes(request),
+        attachments: files(request.attachments),
+        estimate: str(estimate.total, 100),
+        leadPrice: str(data.leadPrice, 100),
+        createdAt: time(data.createdAt) || now,
+      },
+    };
+  }
+
+  if (type.startsWith('message')) {
+    const messageId = id(data.messageID);
+    const from = data.from === 'Business' ? 'business' : data.from === 'Customer' ? 'customer' : null;
+    if (!leadId || !messageId || !from) return null;
+    return {
+      kind: 'message',
+      leadId,
+      name: str(obj(data.customer).displayName, 200),
+      message: {
+        id: messageId, from, text: str(data.text, 10_000), sentAt: time(data.sentAt) || now, attachments: files(data.attachments),
+      },
+    };
+  }
+
+  if (type.startsWith('reviewcreated')) {
+    const reviewId = id(data.reviewID);
+    if (!reviewId) return null;
+    return {
+      kind: 'review',
+      review: {
+        id: reviewId, leadId, name: str(data.reviewerName, 200),
+        rating: typeof data.rating === 'number' ? data.rating : 0,
+        text: str(data.reviewText, 10_000), createdAt: time(data.createTime) || now,
+      },
+    };
+  }
+
+  return type ? { kind: 'ignored' } : null;
+}
+
+/** Adds an event to the list. Thumbtack may repeat events, so this must be safe to run twice. */
+export function applyEvent(data: LeadData, event: LeadEvent, now: string): LeadData {
+  const next = { ...data, lastEventAt: now };
+  if (event.kind === 'lead') {
+    const known = data.leads.find((l) => l.id === event.lead.id);
+    const lead: Lead = {
+      messages: known?.messages ?? [], status: known?.status ?? 'open', answeredAt: known?.answeredAt ?? '', ...event.lead,
+    };
+    next.leads = known ? data.leads.map((l) => (l === known ? lead : l)) : [lead, ...data.leads];
+  } else if (event.kind === 'message') {
+    const { leadId, message } = event;
+    // A message can arrive before its lead, or for a lead older than this page.
+    const lead: Lead = data.leads.find((l) => l.id === leadId) ?? {
+      id: leadId, name: event.name || 'Без имени', phone: '', category: '', description: '', address: '', details: [],
+      times: [], attachments: [], estimate: '', leadPrice: '', createdAt: message.sentAt, messages: [], status: 'open', answeredAt: '',
+    };
+    if (lead.messages.some((m) => m.id === message.id)) return next;
+    const updated = { ...lead, messages: [...lead.messages, message].sort((a, b) => a.sentAt.localeCompare(b.sentAt)) };
+    next.leads = [updated, ...data.leads.filter((l) => l.id !== leadId)];
+  } else if (event.kind === 'review') {
+    next.reviews = [event.review, ...data.reviews.filter((r) => r.id !== event.review.id)];
+  }
+  return next;
+}
+
+const latest = (times: string[]) => times.reduce((a, b) => (b > a ? b : a), '');
+
+export const lastActivity = (l: Lead) => latest([l.createdAt, ...l.messages.map((m) => m.sentAt)]);
+
+/** True when the customer wrote last. Also for closed leads: they may come back. */
+export function needsReply(l: Lead): boolean {
+  const customer = l.messages.filter((m) => m.from === 'customer').map((m) => m.sentAt);
+  const ours = l.messages.filter((m) => m.from === 'business').map((m) => m.sentAt);
+  return latest([l.createdAt, ...customer]) > latest([l.answeredAt, ...ours]);
+}
+
+export type LeadTab = 'reply' | 'waiting' | 'booked' | 'done' | 'lost';
+export function tabOf(l: Lead): LeadTab {
+  if (needsReply(l)) return 'reply';
+  return l.status === 'open' ? 'waiting' : l.status;
+}

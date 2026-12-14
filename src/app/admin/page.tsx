@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { isSignedIn } from '@/lib/admin/auth';
 import { readContacts } from '@/lib/admin/store';
+import AdminNav from './AdminNav';
 import ContactList from './ContactList';
 import LoginForm from './LoginForm';
 
@@ -17,7 +18,14 @@ export default async function AdminPage() {
   const signedIn = await isSignedIn();
   return (
     <main lang="ru" className="min-h-[100svh] bg-neutral-50 text-text-dark">
-      {signedIn ? <ContactList initial={await readContacts()} /> : <LoginForm />}
+      {signedIn ? (
+        <>
+          <AdminNav current="/admin" />
+          <ContactList initial={await readContacts()} />
+        </>
+      ) : (
+        <LoginForm />
+      )}
     </main>
   );
 }

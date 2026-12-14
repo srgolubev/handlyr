@@ -1,40 +1,11 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { chmod, copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import type { Contact, ContactInput } from './contacts';
+import { jsonFile } from './jsonFile';
 
 // One JSON file is enough here: one owner, one server process, ~100 clients.
-const DIR = process.env.ADMIN_DATA_DIR || path.join(/* turbopackIgnore: true */ process.cwd(), 'data');
-const FILE = path.join(DIR, 'contacts.json');
-
-export async function readContacts(): Promise<Contact[]> {
-  try {
-    return JSON.parse(await readFile(FILE, 'utf8')) as Contact[];
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw e; // A damaged file must not look like an empty list and get overwritten.
-  }
-}
-
-async function writeContacts(list: Contact[]): Promise<void> {
-  await mkdir(DIR, { recursive: true, mode: 0o700 });
-  await copyFile(FILE, `${FILE}.bak`).catch((e: NodeJS.ErrnoException) => {
-    if (e.code !== 'ENOENT') throw e;
-  });
-  const tmp = `${FILE}.tmp`;
-  await writeFile(tmp, JSON.stringify(list, null, 2), { mode: 0o600 });
-  await chmod(tmp, 0o600);
-  await rename(tmp, FILE);
-}
-
-// Serialize read-modify-write so two quick taps can't lose each other's change.
-let queue: Promise<unknown> = Promise.resolve();
-function locked<T>(fn: () => Promise<T>): Promise<T> {
-  const run = queue.then(fn, fn);
-  queue = run.catch(() => undefined);
-  return run;
-}
+const { read, write: writeContacts, locked } = jsonFile<Contact[]>('contacts.json', () => []);
+export const readContacts = read;
 
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
 
