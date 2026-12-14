@@ -20,44 +20,84 @@ export default function PrivacyPage() {
 
       <section className="bg-white py-16 px-4 lg:py-24">
         <div className="max-w-3xl mx-auto prose prose-lg text-text-muted">
-          <p className="text-sm text-text-muted mb-8">Last updated: March 18, 2026</p>
+          <p className="text-sm text-text-muted mb-8">Last updated: December 14, 2026</p>
 
           <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">1. Information We Collect</h2>
           <p>
-            When you submit a contact form or request a quote on Handlyr.org, we collect the information
-            you provide — such as your name, phone number, email address, and details about the job you need done.
+            We collect the information you give us when you request a quote, book a job or contact us:
           </p>
-
-          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">2. How We Use Your Information</h2>
-          <p>We use your information solely to:</p>
           <ul className="list-disc pl-6 space-y-2">
-            <li>Respond to your service request or estimate inquiry</li>
-            <li>Contact you to schedule or follow up on a job</li>
-            <li>Improve our service quality</li>
+            <li>Your name, phone number, email address and service address</li>
+            <li>Details, photos and messages about the job</li>
+            <li>Appointment, estimate, invoice and payment records</li>
           </ul>
-          <p>We do not sell, rent, or share your personal information with third parties for marketing purposes.</p>
-
-          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">3. Photos</h2>
           <p>
-            If you submit photos of your space or the job to be done, these are used only to provide
-            you with an accurate estimate. Photos are not shared publicly or with third parties.
+            You may give us this information through our website, by phone, text or email, or through a platform such as Thumbtack, Yelp or Google.
           </p>
 
-          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">4. Analytics</h2>
+          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">2. Information From Thumbtack</h2>
           <p>
-            We use Google Analytics to understand how visitors use our website. This data is anonymous
-            and does not identify individual users. You can opt out using Google&apos;s browser add-on.
+            If you contact us on Thumbtack, we receive your request, the contact details Thumbtack shares with us, your messages and any review you leave. We may receive them through Thumbtack&apos;s own app or through software connected to our Thumbtack account. We use this information to answer you, schedule and complete the job, and follow up on it. Thumbtack handles your information under its own privacy policy.
           </p>
 
-          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">5. Data Retention</h2>
+          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">3. How We Use Your Information</h2>
           <p>
-            We retain your contact information only as long as necessary to complete your service request
-            or as required by applicable law.
+            We use your information to:
+          </p>
+          <ul className="list-disc pl-6 space-y-2">
+            <li>Respond to your request and prepare an estimate</li>
+            <li>Schedule, complete and follow up on a job</li>
+            <li>Send invoices and keep business records</li>
+            <li>Ask for a review after a job</li>
+            <li>Improve our service and measure our advertising</li>
+          </ul>
+          <p>
+            We do not sell or rent your personal information.
           </p>
 
-          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">6. Contact</h2>
+          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">4. AI-Assisted Replies</h2>
           <p>
-            If you have questions about this policy or want to request deletion of your data, contact us at:{' '}
+            We may use AI tools to help write or send replies to your messages. To do this, the text of your conversation and the job details may be processed by the provider of the AI tool. If you would rather deal with a person only, tell us in the conversation.
+          </p>
+
+          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">5. Who Processes Your Information</h2>
+          <p>
+            We share information only with services that help us run the business, or when the law requires it:
+          </p>
+          <ul className="list-disc pl-6 space-y-2">
+            <li>Jobber: request forms, scheduling, estimates and invoices</li>
+            <li>Thumbtack, Yelp and Google: messages and reviews on those platforms</li>
+            <li>AI and messaging software: help with replies</li>
+            <li>Google Analytics and Google Ads: website statistics and advertising measurement</li>
+            <li>Hosting, email and payment providers</li>
+          </ul>
+          <p>
+            Each of these services has its own privacy policy.
+          </p>
+
+          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">6. Photos</h2>
+          <p>
+            We use photos of your space or job to prepare an estimate and do the work. They may be stored in the services listed above. We do not publish photos you send us without your permission.
+          </p>
+
+          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">7. Analytics and Cookies</h2>
+          <p>
+            We use Google Analytics and Google Ads to understand how visitors use our website and which ads lead to calls, texts and requests. These services use cookies and similar identifiers. You can block cookies in your browser or use Google&apos;s Analytics opt-out add-on. Some pages also load content from Jobber, Thumbtack and map providers, which receive technical data such as your IP address.
+          </p>
+
+          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">8. Storage and Deletion</h2>
+          <p>
+            We limit access to customer information to the people and services that need it. We keep it only as long as needed for your job, follow-up and business records, or as required by law. Information we receive through Thumbtack&apos;s API is also deleted when Thumbtack&apos;s terms require it.
+          </p>
+
+          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">9. Your Choices</h2>
+          <p>
+            You can ask us for a copy of your information, or ask us to correct or delete it. We may need to keep some records where the law requires it. You can also ask us to stop sending follow-up messages at any time.
+          </p>
+
+          <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">10. Contact</h2>
+          <p>
+            For questions about this policy or a request about your information, contact us at:{' '}
             <a href="mailto:order@handlyr.org" className="text-primary-700 underline">
               order@handlyr.org
             </a>
