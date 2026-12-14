@@ -14,6 +14,8 @@ import { isJobberRequestLink, trackContactIntent, trackLead } from '@/lib/tracki
 export default function LeadClickTracker() {
   useEffect(() => {
     function handleClick(e: MouseEvent) {
+      // The owner texting clients from /admin is not a lead.
+      if (window.location.pathname.startsWith('/admin')) return;
       const el = e.target as HTMLElement | null;
       const link = el?.closest?.('a[href]') as HTMLAnchorElement | null;
       if (!link) return;

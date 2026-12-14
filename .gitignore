@@ -47,3 +47,8 @@ next-env.d.ts
 _photos/
 claude.md
 design-spec.md
+
+# admin client list — personal data, never commit (this repo is public)
+/data/
+/*contacts*.json
+/google-review-*
