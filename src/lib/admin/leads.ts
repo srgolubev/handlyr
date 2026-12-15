@@ -90,8 +90,15 @@ function parseTimes(request: Raw): Lead['times'] {
 
 /** Reads a Thumbtack webhook body. Null means it isn't in the format we know. */
 export function parseEvent(body: unknown, now: string): LeadEvent | null {
-  const type = str(obj(obj(body).event).eventType).toLowerCase();
-  const data = obj(obj(body).data);
+  // The API wraps events as { event, data }. Webhooks made in the Thumbtack
+  // account have been seen to send the bare data, so the type is then guessed.
+  const wrapped = 'data' in obj(body);
+  const data = wrapped ? obj(obj(body).data) : obj(body);
+  const type = wrapped ? str(obj(obj(body).event).eventType).toLowerCase()
+    : data.reviewID ? 'reviewcreated'
+      : data.messageID ? 'messagecreated'
+        : data.negotiationID && data.request ? 'negotiationcreated'
+          : '';
   const leadId = id(data.negotiationID);
 
   if (type.startsWith('negotiationcreated')) {
@@ -149,7 +156,7 @@ export function parseEvent(body: unknown, now: string): LeadEvent | null {
     };
   }
 
-  return type ? { kind: 'ignored' } : null;
+  return type && wrapped ? { kind: 'ignored' } : null;
 }
 
 /** Adds an event to the list. Thumbtack may repeat events, so this must be safe to run twice. */
