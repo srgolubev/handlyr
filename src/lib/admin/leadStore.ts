@@ -30,6 +30,19 @@ export function saveEvent(env: TtEnv, event: LeadEvent): Promise<void> {
   return data.locked(async () => data.write(applyEvent(await data.read(), event, new Date().toISOString())));
 }
 
+/** Adds a lead loaded by hand. Unlike an event, it says nothing about whether webhooks work. */
+export function importLead(env: TtEnv, lead: Extract<LeadEvent, { kind: 'lead' }>['lead'], messages: Message[]): Promise<Lead> {
+  const data = dataFiles[env];
+  return data.locked(async () => {
+    const all = await data.read();
+    const next = applyEvent(all, { kind: 'lead', lead }, all.lastEventAt);
+    const saved = next.leads.find((l) => l.id === lead.id)!;
+    saved.messages = mergeMessages(saved.messages, messages);
+    await data.write(next);
+    return saved;
+  });
+}
+
 export function updateLead(env: TtEnv, id: string, change: { status?: LeadStatus; answered?: true; messages?: Message[] }): Promise<Lead | null> {
   const data = dataFiles[env];
   return data.locked(async () => {

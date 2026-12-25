@@ -6,6 +6,7 @@ import { call } from '../api';
 import Account from './Account';
 import Connection from './Connection';
 import { when } from './format';
+import Import from './Import';
 import LeadCard from './LeadCard';
 
 type Tab = LeadTab | 'reviews';
@@ -84,6 +85,12 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   async function update(id: string, change: { status?: LeadStatus; answered?: true }) {
     const { lead } = await call<{ lead: Lead }>(`/api/admin/leads/${id}${suffix}`, 'PATCH', change);
     replace(lead);
+  }
+
+  async function importLead(id: string) {
+    const { lead } = await call<{ lead: Lead }>(`/api/admin/leads${suffix}`, 'POST', { id });
+    setData((d) => ({ ...d, leads: [lead, ...d.leads.filter((l) => l.id !== lead.id)] }));
+    return lead;
   }
 
   async function loadHistory(id: string) {
@@ -176,6 +183,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
       </ul>
       {(showReviews ? !data.reviews.length : !shown.length) && <p className="py-10 text-center text-neutral-600">Здесь пусто</p>}
       {data.lastEventAt && connection}
+      {authorized && <Import onImport={importLead} />}
       {authorized && <Account env={env} authorized result={result} />}
     </div>
   );

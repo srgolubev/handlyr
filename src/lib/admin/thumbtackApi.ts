@@ -4,7 +4,7 @@ import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { refuse, isSignedIn } from './auth';
 import { jsonFile } from './jsonFile';
-import { parseMessage, type Message, type TtEnv } from './leads';
+import { parseEvent, parseMessage, type Message, type TtEnv } from './leads';
 
 // Thumbtack Partner API: https://developers.thumbtack.com/docs
 // Staging is Thumbtack's sandbox. Its keys, tokens and leads never mix with the real ones.
@@ -33,6 +33,7 @@ const CONFIG = {
 const SCOPES = [
   'offline_access',
   'supply::businesses.list',
+  'supply::negotiations.read',
   'supply::messages.read',
   'supply::messages.write',
   'supply::webhooks.read',
@@ -205,6 +206,22 @@ async function list(env: TtEnv, path: string): Promise<Json[]> {
 
 const seg = encodeURIComponent;
 const now = () => new Date().toISOString();
+
+/** Loads one lead by its number, in the same form a webhook brings it. */
+export async function fetchLead(env: TtEnv, leadId: string) {
+  let raw: Json;
+  try {
+    raw = await api(env, 'GET', `/negotiations/${seg(leadId)}`);
+  } catch (e) {
+    if (e instanceof ThumbtackError && e.status === 403) {
+      throw new ThumbtackError('Thumbtack не дал доступ к заявке. Нажмите внизу страницы «Войти заново» и повторите', 403);
+    }
+    throw e;
+  }
+  const event = parseEvent(raw, now());
+  if (event?.kind !== 'lead') throw new ThumbtackError('Thumbtack прислал заявку в незнакомом виде');
+  return event.lead;
+}
 
 export async function fetchMessages(env: TtEnv, leadId: string): Promise<Message[]> {
   const raw = await list(env, `/negotiations/${seg(leadId)}/messages`);

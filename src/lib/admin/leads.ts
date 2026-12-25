@@ -172,6 +172,9 @@ export function parseEvent(body: unknown, now: string): LeadEvent | null {
   return type && wrapped ? { kind: 'ignored' } : null;
 }
 
+/** Finds lead numbers in pasted text: Thumbtack links carry them, sometimes several times. */
+export const leadIds = (text: string): string[] => [...new Set(text.match(/(?<!\d)\d{15,20}(?!\d)/g) ?? [])];
+
 /** Adds an event to the list. Thumbtack may repeat events, so this must be safe to run twice. */
 export function applyEvent(data: LeadData, event: LeadEvent, now: string): LeadData {
   const next = { ...data, lastEventAt: now };
