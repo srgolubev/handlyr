@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { lastActivity, tabOf, type Lead, type LeadData, type LeadStatus, type LeadTab, type TtEnv } from '@/lib/admin/leads';
 import { call } from '../api';
 import Account from './Account';
@@ -18,7 +18,7 @@ const TABS: Record<Tab, { label: string; hint: string }> = {
   reviews: { label: 'Отзывы Thumbtack', hint: 'Новые отзывы с момента подключения.' },
 };
 
-export default function LeadList({ env, initial, connected, webhookUser, webhookUrl, hasKeys, authorized, result }: {
+export default function LeadList({ env, initial, connected, webhookUser, webhookUrl, hasKeys, authorized, drafting, result }: {
   env: TtEnv;
   initial: LeadData;
   connected: boolean;
@@ -27,6 +27,8 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   hasKeys: boolean;
   /** Signed in to the Thumbtack API, so replies can be sent from here. */
   authorized: boolean;
+  /** Claude can suggest replies. */
+  drafting: boolean;
   /** How the last Thumbtack sign-in ended. */
   result: string;
 }) {
@@ -36,6 +38,9 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   const [stale, setStale] = useState('');
   // Kept here: a card is rebuilt when a new message moves it to another tab.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [suggested, setSuggested] = useState<Record<string, { reply: string; russian: string }>>({});
+  /** Counts replies per lead, so a suggestion that comes after a reply is dropped. */
+  const sent = useRef<Record<string, number>>({});
   const suffix = `?env=${env}`;
 
   // Pick up new leads while the page is open.
@@ -86,10 +91,21 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(`Переписка могла загрузиться не вся. ${body.error || ''}`);
     replace(body.lead);
+    return body.lead as Lead;
+  }
+
+  /** Without a wish it only fills an empty field; with one it rewrites the text. */
+  async function suggest(id: string, wish = '', current = '') {
+    const before = sent.current[id];
+    const draft = await call<{ reply: string; russian: string }>(`/api/admin/leads/${id}/draft${suffix}`, 'POST', { wish, current });
+    if (sent.current[id] !== before) return;
+    setSuggested((s) => ({ ...s, [id]: draft }));
+    setDrafts((d) => ({ ...d, [id]: d[id]?.trim() && d[id] !== current ? d[id] : draft.reply }));
   }
 
   async function send(id: string, text: string) {
     const { lead } = await call<{ lead: Lead }>(`/api/admin/leads/${id}/messages${suffix}`, 'POST', { text });
+    sent.current[id] = (sent.current[id] ?? 0) + 1;
     setDrafts((d) => ({ ...d, [id]: '' }));
     replace(lead);
   }
@@ -154,7 +170,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
           : shown.map((l) => (
             <LeadCard
               key={l.id} lead={l} statusLabel={q ? TABS[tabOf(l)].label : ''} onUpdate={update} onDelete={remove}
-              api={authorized ? { draft: drafts[l.id] ?? '', onDraft: (text) => setDrafts((d) => ({ ...d, [l.id]: text })), onOpen: loadHistory, onSend: send } : undefined}
+              api={authorized ? { draft: drafts[l.id] ?? '', onDraft: (text) => setDrafts((d) => ({ ...d, [l.id]: text })), onOpen: loadHistory, onSend: send, suggested: suggested[l.id], onSuggest: drafting ? suggest : undefined } : undefined}
             />
           ))}
       </ul>

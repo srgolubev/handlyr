@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { formatPhone, normalizePhone } from '@/lib/admin/contacts';
-import { lastActivity, needsReply, type Attachment, type Lead, type LeadStatus } from '@/lib/admin/leads';
+import { draftFit, lastActivity, needsReply, type Attachment, type Lead, type LeadStatus } from '@/lib/admin/leads';
 import { clock, when } from './format';
 
 const ACTIONS: Record<LeadStatus, { label: string; to: LeadStatus }[]> = {
@@ -31,14 +31,18 @@ export default function LeadCard({ lead: l, statusLabel, onUpdate, onDelete, api
   api?: {
     draft: string;
     onDraft: (text: string) => void;
-    onOpen: (id: string) => Promise<void>;
+    onOpen: (id: string) => Promise<Lead>;
     onSend: (id: string, text: string) => Promise<void>;
+    suggested?: { reply: string; russian: string };
+    onSuggest?: (id: string, wish?: string, current?: string) => Promise<void>;
   };
 }) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [thinking, setThinking] = useState(false);
+  const [wish, setWish] = useState('');
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -54,7 +58,26 @@ export default function LeadCard({ lead: l, statusLabel, onUpdate, onDelete, api
 
   function toggle() {
     setOpen(!open);
-    if (!open && api) run(() => api.onOpen(l.id));
+    if (open || !api) return;
+    run(async () => {
+      const fresh = await api.onOpen(l.id);
+      if (!api.draft && needsReply(fresh) && draftFit(fresh) === 'yes') suggest();
+    });
+  }
+
+  // Apart from run(): the owner can type and send while Claude is writing.
+  async function suggest(request = '') {
+    if (!api?.onSuggest || thinking) return;
+    setThinking(true);
+    setError('');
+    try {
+      await api.onSuggest(l.id, request, api.draft);
+      setWish('');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setThinking(false);
+    }
   }
 
   const digits = normalizePhone(l.phone);
@@ -106,8 +129,26 @@ export default function LeadCard({ lead: l, statusLabel, onUpdate, onDelete, api
               <textarea
                 value={api.draft} onChange={(e) => api.onDraft(e.target.value)} rows={3} maxLength={16_000}
                 placeholder="Ответ клиенту" aria-label={`Ответ клиенту: ${l.name}`}
-                className="w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-base"
+                className="field-sizing-content min-h-24 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-base"
               />
+              {thinking && <p role="status" className="text-sm text-neutral-600">ИИ пишет черновик…</p>}
+              {api.suggested && api.suggested.reply === api.draft && (
+                <p className="text-sm text-neutral-600">По-русски: {api.suggested.russian}</p>
+              )}
+              {api.onSuggest && draftFit(l) !== 'no' && (
+                <div className="my-2 flex flex-wrap gap-2">
+                  <input
+                    value={wish} onChange={(e) => setWish(e.target.value)} maxLength={1000}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); suggest(wish); } }}
+                    placeholder="Что сказать или изменить" aria-label={`Пожелание к черновику: ${l.name}`}
+                    className="min-h-11 min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-3 text-base"
+                  />
+                  <button type="button" disabled={thinking} onClick={() => suggest(wish)} className={QUIET}>
+                    {api.draft.trim() ? 'Переписать' : 'Набросать'}
+                  </button>
+                  {draftFit(l) === 'unknown' && <p className="w-full text-xs text-neutral-600">Черновик пишется по ценам и правилам Handlyr.</p>}
+                </div>
+              )}
               <button disabled={busy || !api.draft.trim()} className="btn btn-md btn-secondary mt-1 w-full">
                 {busy ? 'Подождите…' : 'Отправить в Thumbtack'}
               </button>

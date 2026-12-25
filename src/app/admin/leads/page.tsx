@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { isSignedIn } from '@/lib/admin/auth';
 import { isConnected, readLeads, WEBHOOK_USER } from '@/lib/admin/leadStore';
+import { canDraft } from '@/lib/admin/draft';
 import { hasKeys, isAuthorized, webhookUrl } from '@/lib/admin/thumbtackApi';
 import AdminNav from '../AdminNav';
 import LoginForm from '../LoginForm';
@@ -25,7 +26,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
           <LeadList
             key={env} env={env} initial={await readLeads(env)}
             connected={await isConnected(env)} webhookUser={WEBHOOK_USER} webhookUrl={webhookUrl(env)}
-            hasKeys={hasKeys(env)} authorized={await isAuthorized(env)} result={typeof query.api === 'string' ? query.api : ''}
+            hasKeys={hasKeys(env)} authorized={await isAuthorized(env)} drafting={canDraft()} result={typeof query.api === 'string' ? query.api : ''}
           />
         </>
       ) : (

@@ -23,6 +23,8 @@ export interface Message {
 export interface Lead {
   /** Thumbtack negotiationID. */
   id: string;
+  /** Our Thumbtack profile the customer wrote to. Missing when Thumbtack didn't say. */
+  business?: string;
   name: string;
   phone: string;
   category: string;
@@ -129,6 +131,7 @@ export function parseEvent(body: unknown, now: string): LeadEvent | null {
       kind: 'lead',
       lead: {
         id: leadId,
+        business: str(obj(data.business).name) || undefined,
         name: [str(customer.firstName, 100), str(customer.lastName, 100)].filter(Boolean).join(' ') || 'Без имени',
         phone: str(customer.phone, 40),
         category: str(obj(request.category).name),
@@ -203,6 +206,12 @@ export function needsReply(l: Lead): boolean {
   const customer = l.messages.filter((m) => m.from === 'customer').map((m) => m.sentAt);
   const ours = l.messages.filter((m) => m.from === 'business').map((m) => m.sentAt);
   return latest([l.createdAt, ...customer]) > latest([l.answeredAt, ...ours]);
+}
+
+/** Whether the draft rules, written for Handlyr, fit this lead. 'unknown' leaves it to the owner. */
+export function draftFit(l: Lead): 'yes' | 'no' | 'unknown' {
+  if (!l.business) return 'unknown';
+  return /handlyr/i.test(l.business) ? 'yes' : 'no';
 }
 
 export type LeadTab = 'reply' | 'waiting' | 'booked' | 'done' | 'lost';
