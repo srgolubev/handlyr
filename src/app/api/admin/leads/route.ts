@@ -1,7 +1,5 @@
 import { NextResponse } from 'next/server';
-import { refuse } from '@/lib/admin/auth';
 import { readLeads } from '@/lib/admin/leadStore';
+import { adminRoute } from '@/lib/admin/thumbtackApi';
 
-export async function GET(req: Request) {
-  return (await refuse(req)) ?? NextResponse.json(await readLeads());
-}
+export const GET = (req: Request) => adminRoute(req, async (env) => NextResponse.json(await readLeads(env)));

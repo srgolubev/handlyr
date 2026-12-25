@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
-import { refuse } from '@/lib/admin/auth';
 import { newWebhookPassword } from '@/lib/admin/leadStore';
+import { adminRoute } from '@/lib/admin/thumbtackApi';
 
-/** Creates a new webhook password. The previous one stops working at once. */
-export async function POST(req: Request) {
-  return (await refuse(req)) ?? NextResponse.json({ password: await newWebhookPassword() });
-}
+/** Creates a new password for hand-made webhooks. The previous one stops working at once. */
+export const POST = (req: Request) =>
+  adminRoute(req, async (env) => NextResponse.json({ password: await newWebhookPassword(env) }));

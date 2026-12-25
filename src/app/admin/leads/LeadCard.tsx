@@ -22,11 +22,18 @@ function Files({ list }: { list: Attachment[] }) {
   ));
 }
 
-export default function LeadCard({ lead: l, statusLabel, onUpdate, onDelete }: {
+export default function LeadCard({ lead: l, statusLabel, onUpdate, onDelete, api }: {
   lead: Lead;
   statusLabel: string;
   onUpdate: (id: string, change: { status?: LeadStatus; answered?: true }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  /** Present when replies can go through the Thumbtack API. */
+  api?: {
+    draft: string;
+    onDraft: (text: string) => void;
+    onOpen: (id: string) => Promise<void>;
+    onSend: (id: string, text: string) => Promise<void>;
+  };
 }) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -43,6 +50,11 @@ export default function LeadCard({ lead: l, statusLabel, onUpdate, onDelete }: {
     } finally {
       setBusy(false);
     }
+  }
+
+  function toggle() {
+    setOpen(!open);
+    if (!open && api) run(() => api.onOpen(l.id));
   }
 
   const digits = normalizePhone(l.phone);
@@ -89,6 +101,18 @@ export default function LeadCard({ lead: l, statusLabel, onUpdate, onDelete }: {
               ))}
             </ol>
           )}
+          {api && (
+            <form onSubmit={(e) => { e.preventDefault(); run(() => api.onSend(l.id, api.draft)); }}>
+              <textarea
+                value={api.draft} onChange={(e) => api.onDraft(e.target.value)} rows={3} maxLength={16_000}
+                placeholder="Ответ клиенту" aria-label={`Ответ клиенту: ${l.name}`}
+                className="w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-base"
+              />
+              <button disabled={busy || !api.draft.trim()} className="btn btn-md btn-secondary mt-1 w-full">
+                {busy ? 'Подождите…' : 'Отправить в Thumbtack'}
+              </button>
+            </form>
+          )}
         </div>
       )}
 
@@ -109,7 +133,7 @@ export default function LeadCard({ lead: l, statusLabel, onUpdate, onDelete }: {
           {ACTIONS[l.status].map((a) => (
             <button key={a.to} disabled={busy} onClick={() => run(() => onUpdate(l.id, { status: a.to }))} className={QUIET}>{a.label}</button>
           ))}
-          <button aria-expanded={open} onClick={() => setOpen(!open)} className={QUIET}>{open ? 'Свернуть' : 'Подробнее'}</button>
+          <button aria-expanded={open} onClick={toggle} className={QUIET}>{open ? 'Свернуть' : api ? 'Открыть и ответить' : 'Подробнее'}</button>
           {open && <button onClick={() => setConfirming(true)} className={QUIET}>Удалить</button>}
         </div>
       )}

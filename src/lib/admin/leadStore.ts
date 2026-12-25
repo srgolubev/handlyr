@@ -1,19 +1,37 @@
 import 'server-only';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { jsonFile } from './jsonFile';
-import { applyEvent, emptyLeadData, type Lead, type LeadData, type LeadEvent, type LeadStatus } from './leads';
+import {
+  applyEvent, emptyLeadData, mergeMessages, type Lead, type LeadData, type LeadEvent, type LeadStatus, type Message, type TtEnv,
+} from './leads';
 
-const data = jsonFile<LeadData>('thumbtack.json', emptyLeadData);
-const access = jsonFile<{ passwordHash: string }>('thumbtack-webhook.json', () => ({ passwordHash: '' }));
+interface Access {
+  /** For webhooks set up by hand in the Thumbtack account. */
+  passwordHash: string;
+  /** For webhooks this admin created through the API, one password each. */
+  api?: { businessId: string; hash: string }[];
+}
+const noAccess = (): Access => ({ passwordHash: '' });
+
+const dataFiles = {
+  production: jsonFile<LeadData>('thumbtack.json', emptyLeadData),
+  staging: jsonFile<LeadData>('thumbtack-staging.json', emptyLeadData),
+};
+const accessFiles = {
+  production: jsonFile<Access>('thumbtack-webhook.json', noAccess),
+  staging: jsonFile<Access>('thumbtack-webhook-staging.json', noAccess),
+};
 
 export const WEBHOOK_USER = 'handlyr';
-export const readLeads = data.read;
+export const readLeads = (env: TtEnv) => dataFiles[env].read();
 
-export function saveEvent(event: LeadEvent): Promise<void> {
+export function saveEvent(env: TtEnv, event: LeadEvent): Promise<void> {
+  const data = dataFiles[env];
   return data.locked(async () => data.write(applyEvent(await data.read(), event, new Date().toISOString())));
 }
 
-export function updateLead(id: string, change: { status?: LeadStatus; answered?: true }): Promise<Lead | null> {
+export function updateLead(env: TtEnv, id: string, change: { status?: LeadStatus; answered?: true; messages?: Message[] }): Promise<Lead | null> {
+  const data = dataFiles[env];
   return data.locked(async () => {
     const all = await data.read();
     const lead = all.leads.find((l) => l.id === id);
@@ -22,6 +40,7 @@ export function updateLead(id: string, change: { status?: LeadStatus; answered?:
     const handled = change.answered || (change.status && change.status !== 'open');
     const next: Lead = {
       ...lead,
+      messages: mergeMessages(lead.messages, change.messages ?? []),
       status: change.status ?? lead.status,
       answeredAt: handled ? new Date().toISOString() : lead.answeredAt,
     };
@@ -30,7 +49,8 @@ export function updateLead(id: string, change: { status?: LeadStatus; answered?:
   });
 }
 
-export function deleteLead(id: string): Promise<void> {
+export function deleteLead(env: TtEnv, id: string): Promise<void> {
+  const data = dataFiles[env];
   return data.locked(async () => {
     const all = await data.read();
     await data.write({
@@ -44,23 +64,50 @@ export function deleteLead(id: string): Promise<void> {
 // The password is random and long, so a fast hash is enough.
 const hash = (password: string) => createHash('sha256').update(password).digest('hex');
 
-export const isConnected = async () => (await access.read()).passwordHash !== '';
+export const isConnected = async (env: TtEnv) => {
+  const { passwordHash, api } = await accessFiles[env].read();
+  return passwordHash !== '' || Boolean(api?.length);
+};
 
-/** Makes a new webhook password. It is shown once; only its hash is kept. */
-export function newWebhookPassword(): Promise<string> {
+const randomPassword = () => randomBytes(24).toString('base64url');
+
+/** Makes a new password for webhooks set up by hand. It is shown once; only its hash is kept. */
+export function newWebhookPassword(env: TtEnv): Promise<string> {
+  const access = accessFiles[env];
   return access.locked(async () => {
-    const password = randomBytes(24).toString('base64url');
-    await access.write({ passwordHash: hash(password) });
+    const password = randomPassword();
+    await access.write({ ...(await access.read()), passwordHash: hash(password) });
     return password;
   });
 }
 
-export async function checkWebhookAuth(header: string | null): Promise<boolean> {
-  const { passwordHash } = await access.read();
+/** Adds a password for a webhook made through the API. The other passwords keep working. */
+export function addApiPassword(env: TtEnv, businessId: string): Promise<string> {
+  const access = accessFiles[env];
+  return access.locked(async () => {
+    const password = randomPassword();
+    const now = await access.read();
+    await access.write({ ...now, api: [...(now.api ?? []), { businessId, hash: hash(password) }] });
+    return password;
+  });
+}
+
+export function dropApiPassword(env: TtEnv, password: string): Promise<void> {
+  const access = accessFiles[env];
+  return access.locked(async () => {
+    const now = await access.read();
+    await access.write({ ...now, api: (now.api ?? []).filter((a) => a.hash !== hash(password)) });
+  });
+}
+
+export async function checkWebhookAuth(env: TtEnv, header: string | null): Promise<boolean> {
+  const { passwordHash, api } = await accessFiles[env].read();
   const encoded = /^Basic ([A-Za-z0-9+/=]{1,400})$/i.exec(header || '')?.[1];
-  if (!passwordHash || !encoded) return false;
+  if (!encoded) return false;
   const given = Buffer.from(encoded, 'base64').toString('utf8');
   const prefix = `${WEBHOOK_USER}:`;
   if (!given.startsWith(prefix)) return false;
-  return timingSafeEqual(Buffer.from(hash(given.slice(prefix.length))), Buffer.from(passwordHash));
+  const givenHash = Buffer.from(hash(given.slice(prefix.length)));
+  return [passwordHash, ...(api ?? []).map((a) => a.hash)]
+    .some((h) => h !== '' && timingSafeEqual(givenHash, Buffer.from(h)));
 }

@@ -1,6 +1,9 @@
 // Thumbtack leads, shared by the admin page and the API.
 // Event format: the "webhooks" section of https://api.thumbtack.com/docs/thumbtack_api_latest.json
 
+/** Staging is Thumbtack's sandbox. */
+export type TtEnv = 'production' | 'staging';
+
 export const LEAD_STATUSES = ['open', 'booked', 'done', 'lost'] as const;
 export type LeadStatus = (typeof LEAD_STATUSES)[number];
 
@@ -88,6 +91,21 @@ function parseTimes(request: Raw): Lead['times'] {
     .filter((t) => t.start);
 }
 
+/** Reads a message, in the form both the webhooks and the API use. */
+export function parseMessage(data: Record<string, unknown>, now: string): Message | null {
+  const messageId = id(data.messageID);
+  const from = data.from === 'Business' ? 'business' : data.from === 'Customer' ? 'customer' : null;
+  if (!messageId || !from) return null;
+  return { id: messageId, from, text: str(data.text, 20_000), sentAt: time(data.sentAt) || now, attachments: files(data.attachments) };
+}
+
+/** Adds the messages we don't have yet, in time order. */
+export function mergeMessages(known: Message[], added: Message[]): Message[] {
+  const ids = new Set(known.map((m) => m.id));
+  const fresh = added.filter((m) => !ids.has(m.id));
+  return fresh.length ? [...known, ...fresh].sort((a, b) => a.sentAt.localeCompare(b.sentAt)) : known;
+}
+
 /** Reads a Thumbtack webhook body. Null means it isn't in the format we know. */
 export function parseEvent(body: unknown, now: string): LeadEvent | null {
   // The API wraps events as { event, data }. Webhooks made in the Thumbtack
@@ -130,17 +148,9 @@ export function parseEvent(body: unknown, now: string): LeadEvent | null {
   }
 
   if (type.startsWith('message')) {
-    const messageId = id(data.messageID);
-    const from = data.from === 'Business' ? 'business' : data.from === 'Customer' ? 'customer' : null;
-    if (!leadId || !messageId || !from) return null;
-    return {
-      kind: 'message',
-      leadId,
-      name: str(obj(data.customer).displayName, 200),
-      message: {
-        id: messageId, from, text: str(data.text, 10_000), sentAt: time(data.sentAt) || now, attachments: files(data.attachments),
-      },
-    };
+    const message = parseMessage(data, now);
+    if (!leadId || !message) return null;
+    return { kind: 'message', leadId, name: str(obj(data.customer).displayName, 200), message };
   }
 
   if (type.startsWith('reviewcreated')) {
@@ -176,7 +186,7 @@ export function applyEvent(data: LeadData, event: LeadEvent, now: string): LeadD
       times: [], attachments: [], estimate: '', leadPrice: '', createdAt: message.sentAt, messages: [], status: 'open', answeredAt: '',
     };
     if (lead.messages.some((m) => m.id === message.id)) return next;
-    const updated = { ...lead, messages: [...lead.messages, message].sort((a, b) => a.sentAt.localeCompare(b.sentAt)) };
+    const updated = { ...lead, messages: mergeMessages(lead.messages, [message]) };
     next.leads = [updated, ...data.leads.filter((l) => l.id !== leadId)];
   } else if (event.kind === 'review') {
     next.reviews = [event.review, ...data.reviews.filter((r) => r.id !== event.review.id)];

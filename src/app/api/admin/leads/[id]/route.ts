@@ -1,24 +1,20 @@
 import { NextResponse } from 'next/server';
-import { refuse } from '@/lib/admin/auth';
 import { LEAD_STATUSES } from '@/lib/admin/leads';
 import { deleteLead, updateLead } from '@/lib/admin/leadStore';
+import { adminRoute, bad } from '@/lib/admin/thumbtackApi';
 
 type Ctx = { params: Promise<{ id: string }> };
 
-export async function PATCH(req: Request, { params }: Ctx) {
-  const no = await refuse(req);
-  if (no) return no;
+export const PATCH = (req: Request, { params }: Ctx) => adminRoute(req, async (env) => {
   const body = await req.json().catch(() => null);
   const status = LEAD_STATUSES.find((s) => s === body?.status);
   const answered = body?.answered === true ? true : undefined;
-  if (!status && !answered) return NextResponse.json({ error: 'Неверные данные' }, { status: 400 });
-  const lead = await updateLead((await params).id, { status, answered });
-  return lead ? NextResponse.json({ lead }) : NextResponse.json({ error: 'Лид не найден' }, { status: 404 });
-}
+  if (!status && !answered) return bad('Неверные данные');
+  const lead = await updateLead(env, (await params).id, { status, answered });
+  return lead ? NextResponse.json({ lead }) : bad('Лид не найден', 404);
+});
 
-export async function DELETE(req: Request, { params }: Ctx) {
-  const no = await refuse(req);
-  if (no) return no;
-  await deleteLead((await params).id);
+export const DELETE = (req: Request, { params }: Ctx) => adminRoute(req, async (env) => {
+  await deleteLead(env, (await params).id);
   return NextResponse.json({ ok: true });
-}
+});

@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { lastActivity, tabOf, type Lead, type LeadData, type LeadStatus, type LeadTab } from '@/lib/admin/leads';
+import { lastActivity, tabOf, type Lead, type LeadData, type LeadStatus, type LeadTab, type TtEnv } from '@/lib/admin/leads';
 import { call } from '../api';
+import Account from './Account';
 import Connection from './Connection';
 import { when } from './format';
 import LeadCard from './LeadCard';
@@ -17,22 +18,32 @@ const TABS: Record<Tab, { label: string; hint: string }> = {
   reviews: { label: 'Отзывы Thumbtack', hint: 'Новые отзывы с момента подключения.' },
 };
 
-export default function LeadList({ initial, connected, webhookUser }: {
+export default function LeadList({ env, initial, connected, webhookUser, webhookUrl, hasKeys, authorized, result }: {
+  env: TtEnv;
   initial: LeadData;
   connected: boolean;
   webhookUser: string;
+  webhookUrl: string;
+  hasKeys: boolean;
+  /** Signed in to the Thumbtack API, so replies can be sent from here. */
+  authorized: boolean;
+  /** How the last Thumbtack sign-in ended. */
+  result: string;
 }) {
   const [data, setData] = useState(initial);
   const [tab, setTab] = useState<Tab>('reply');
   const [query, setQuery] = useState('');
   const [stale, setStale] = useState('');
+  // Kept here: a card is rebuilt when a new message moves it to another tab.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const suffix = `?env=${env}`;
 
   // Pick up new leads while the page is open.
   useEffect(() => {
     async function refresh() {
       if (document.hidden) return;
       try {
-        const res = await fetch('/api/admin/leads');
+        const res = await fetch(`/api/admin/leads?env=${env}`);
         if (!res.ok) throw new Error(res.status === 401 ? 'Вход истёк. Обновите страницу и войдите заново.' : '');
         setData(await res.json());
         setStale('');
@@ -46,7 +57,7 @@ export default function LeadList({ initial, connected, webhookUser }: {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, []);
+  }, [env]);
 
   const counts = useMemo(() => {
     const n: Record<Tab, number> = { reply: 0, waiting: 0, booked: 0, done: 0, lost: 0, reviews: data.reviews.length };
@@ -63,22 +74,48 @@ export default function LeadList({ initial, connected, webhookUser }: {
     .sort((a, b) => lastActivity(b).localeCompare(lastActivity(a)));
   const showReviews = !q && tab === 'reviews';
 
+  const replace = (lead: Lead) => setData((d) => ({ ...d, leads: d.leads.map((l) => (l.id === lead.id ? lead : l)) }));
+
   async function update(id: string, change: { status?: LeadStatus; answered?: true }) {
-    const { lead } = await call<{ lead: Lead }>(`/api/admin/leads/${id}`, 'PATCH', change);
-    setData((d) => ({ ...d, leads: d.leads.map((l) => (l.id === id ? lead : l)) }));
+    const { lead } = await call<{ lead: Lead }>(`/api/admin/leads/${id}${suffix}`, 'PATCH', change);
+    replace(lead);
+  }
+
+  async function loadHistory(id: string) {
+    const res = await fetch(`/api/admin/leads/${id}/messages${suffix}`);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Переписка могла загрузиться не вся. ${body.error || ''}`);
+    replace(body.lead);
+  }
+
+  async function send(id: string, text: string) {
+    const { lead } = await call<{ lead: Lead }>(`/api/admin/leads/${id}/messages${suffix}`, 'POST', { text });
+    setDrafts((d) => ({ ...d, [id]: '' }));
+    replace(lead);
   }
 
   async function remove(id: string) {
-    await call(`/api/admin/leads/${id}`, 'DELETE');
+    await call(`/api/admin/leads/${id}${suffix}`, 'DELETE');
     setData((d) => ({ ...d, leads: d.leads.filter((l) => l.id !== id), reviews: d.reviews.filter((r) => r.leadId !== id) }));
   }
 
   // On top until the first event arrives, then out of the way.
-  const connection = <Connection connected={connected} user={webhookUser} lastEventAt={data.lastEventAt} />;
+  // With API keys, webhooks are made from the account section instead.
+  const connection = (connected || !hasKeys) && (
+    <Connection connected={connected} url={webhookUrl} user={webhookUser} lastEventAt={data.lastEventAt} endpoint={`/api/admin/thumbtack${suffix}`} />
+  );
+
+  const account = hasKeys || result !== '';
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-6">
       <h1 className="font-heading text-2xl font-extrabold text-primary-800">Лиды Thumbtack</h1>
+      {env === 'staging' && (
+        <p className="mt-3 rounded-xl bg-primary-100 p-3 text-sm">
+          Тестовая среда. Настоящие клиенты здесь не появляются. <a href="/admin/leads" className="text-primary-700 underline underline-offset-4">К настоящим лидам</a>
+        </p>
+      )}
+      {account && !authorized && <Account env={env} authorized={false} result={result} />}
       {!data.lastEventAt && connection}
       {stale && <p role="alert" className="mt-3 text-sm text-error">{stale}</p>}
 
@@ -115,11 +152,15 @@ export default function LeadList({ initial, connected, webhookUser }: {
             </li>
           ))
           : shown.map((l) => (
-            <LeadCard key={l.id} lead={l} statusLabel={q ? TABS[tabOf(l)].label : ''} onUpdate={update} onDelete={remove} />
+            <LeadCard
+              key={l.id} lead={l} statusLabel={q ? TABS[tabOf(l)].label : ''} onUpdate={update} onDelete={remove}
+              api={authorized ? { draft: drafts[l.id] ?? '', onDraft: (text) => setDrafts((d) => ({ ...d, [l.id]: text })), onOpen: loadHistory, onSend: send } : undefined}
+            />
           ))}
       </ul>
       {(showReviews ? !data.reviews.length : !shown.length) && <p className="py-10 text-center text-neutral-600">Здесь пусто</p>}
       {data.lastEventAt && connection}
+      {authorized && <Account env={env} authorized result={result} />}
     </div>
   );
 }

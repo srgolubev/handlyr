@@ -4,9 +4,15 @@ import { useState } from 'react';
 import { call } from '../api';
 import { when } from './format';
 
-const URL = 'https://handlyr.org/api/thumbtack/webhook';
-
-export default function Connection({ connected, user, lastEventAt }: { connected: boolean; user: string; lastEventAt: string }) {
+export default function Connection({ connected, url, user, lastEventAt, endpoint }: {
+  connected: boolean;
+  /** Where Thumbtack should send events. */
+  url: string;
+  user: string;
+  lastEventAt: string;
+  /** Our API for creating a password. */
+  endpoint: string;
+}) {
   const [password, setPassword] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -17,7 +23,7 @@ export default function Connection({ connected, user, lastEventAt }: { connected
     setBusy(true);
     setError('');
     try {
-      setPassword((await call<{ password: string }>('/api/admin/thumbtack', 'POST')).password);
+      setPassword((await call<{ password: string }>(endpoint, 'POST')).password);
       setConfirming(false);
     } catch (err) {
       setError((err as Error).message);
@@ -37,7 +43,7 @@ export default function Connection({ connected, user, lastEventAt }: { connected
         <div className="mt-3 rounded-xl bg-primary-100 p-3">
           <p className="font-semibold">Вставьте это в форму вебхука на Thumbtack. Пароль показан один раз.</p>
           <dl className="mt-2 [overflow-wrap:anywhere]">
-            {[['Endpoint URL', URL], ['Authorization type', 'Basic'], ['Username', user], ['Password', password]].map(([k, v]) => (
+            {[['Endpoint URL', url], ['Authorization type', 'Basic'], ['Username', user], ['Password', password]].map(([k, v]) => (
               <div key={k} className="mt-1"><dt className="text-neutral-600">{k}</dt><dd className="select-all font-mono">{v}</dd></div>
             ))}
           </dl>
