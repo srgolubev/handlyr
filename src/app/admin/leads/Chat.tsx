@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } f
 import { formatPhone, normalizePhone } from '@/lib/admin/contacts';
 import { autoEntryText, confirmationProblem, isAutoSent, isBookable, knownUntil, needsReply, untranslated, type Lead, type LeadStatus } from '@/lib/admin/leads';
 import { PROFILES, profileName, profileOf, rulesFor, type ProfileId } from '@/lib/admin/rules';
+import { nyDate } from '@/lib/admin/slots';
 import { visitTimes } from '@/lib/admin/visitTimes';
 import Icon from '../Icon';
 import Sheet from '../Sheet';
@@ -23,6 +24,8 @@ const ACTIONS: Record<LeadStatus, { label: string; to: LeadStatus }[]> = {
   lost: [{ label: 'Вернуть в работу', to: 'open' }],
   archived: [{ label: 'Вернуть в работу', to: 'open' }],
 };
+
+const today = () => nyDate(Date.now());
 
 const ROUND = 'flex size-11 shrink-0 items-center justify-center rounded-full';
 const CHIP = 'inline-flex min-h-11 items-center gap-1.5 rounded-full bg-primary-100 px-4 text-sm font-semibold text-primary-700 disabled:opacity-50';
@@ -120,8 +123,8 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
   const left = untranslated(l);
   const aiReady = Boolean(api?.onSuggest && profile && api.ready[profile]);
   const ideasOn = useIdeas();
-  /** Ideas are for one moment of the chat: a new message or other rules make them old. */
-  const moment = `${profile}:${l.messages.at(-1)?.id ?? ''}`;
+  /** Ideas are for one moment of the chat: a new message, other rules or a new day make them old. They say "tomorrow". */
+  const moment = `${profile}:${l.messages.at(-1)?.id ?? ''}:${today()}`;
   const ideas = api?.ideas?.to === moment ? api.ideas.list : [];
   const isIdea = ideas.some((idea) => idea.reply === api?.draft);
   const showIdeas = aiReady && ideasOn && !wishing && (ideas.length > 0 || ideating === moment) && (choosing || !api?.draft.trim());

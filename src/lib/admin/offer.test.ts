@@ -34,13 +34,30 @@ test('slots are listed by New York time', () => {
 
 test('the code writes the offered times', () => {
   const fill = (text: string, offers: string[]) => [fillTimes(text, offers, FREE, 'en'), fillTimes(text, offers, FREE, 'ru')];
-  assert.deepEqual(fill('{times}', [ONE, TEN, TEN]), ['Tuesday, December 29 at 10:00 AM or 1:00 PM', 'вторник, 29 декабря, 10:00 или 13:00']);
+  assert.deepEqual(fill('{times}', [ONE, TEN, TEN]), ['Tuesday, December 29 at 10:00 AM or 1:00 PM', 'Вторник, 29 декабря, 10:00 или 13:00']);
   assert.deepEqual(fill('{times}?', [TEN, WED]), [
-    'Tuesday, December 29 at 10:00 AM or Wednesday, December 30 at 1:00 PM?', 'вторник, 29 декабря, 10:00 или среда, 30 декабря, 13:00?',
+    'Tuesday, December 29 at 10:00 AM or Wednesday, December 30 at 1:00 PM?', 'Вторник, 29 декабря, 10:00 или среда, 30 декабря, 13:00?',
   ]);
   const three = [TEN, '2026-12-29T11:00', ONE];
   assert.equal(fillTimes('{times}', three, three.map(slot), 'en'), 'Tuesday, December 29 at 10:00 AM, 11:00 AM or 1:00 PM');
   assert.equal(fillTimes('No times', [], FREE, 'en'), 'No times');
+});
+
+test('the nearest days are called today and tomorrow, by New York time', () => {
+  const near = ['2026-12-26T13:00', '2026-12-27T09:00', '2026-12-28T10:00'];
+  const fill = (text: string, offers = near, language: 'en' | 'ru' = 'en') => fillTimes(text, offers, near.map(slot), language);
+  assert.equal(fill('I can come {times}.'), 'I can come today at 1:00 PM or tomorrow at 9:00 AM or Monday, December 28 at 10:00 AM.');
+  assert.equal(fill('Могу приехать {times}.', near, 'ru'), 'Могу приехать сегодня, 13:00 или завтра, 09:00 или понедельник, 28 декабря, 10:00.');
+  assert.equal(fill('I can come on {times}.', [near[1]]), 'I can come tomorrow at 9:00 AM.');
+  assert.equal(fill('Могу приехать в {times}.', [near[1]], 'ru'), 'Могу приехать завтра, 09:00.');
+  assert.equal(fill('I can come on {times}.', [near[2]]), 'I can come on Monday, December 28 at 10:00 AM.');
+  assert.equal(fill('Sure! {times} works for me.', [near[0]]), 'Sure! Today at 1:00 PM works for me.');
+  assert.equal(fill('{times}?', [near[0]]), 'Today at 1:00 PM?');
+  // Already Sunday in London, still Saturday here.
+  clock('2026-12-26T23:30');
+  assert.equal(fill('{times}', [near[1]]), 'Tomorrow at 9:00 AM');
+  clock('2026-12-27T00:30');
+  assert.equal(fill('{times}', [near[1]]), 'Today at 9:00 AM');
 });
 
 test('offers and {times} go together', () => {

@@ -20,8 +20,8 @@ const FARTHEST = 60;
 const ny = (options: Intl.DateTimeFormatOptions, locale = 'en-US') => new Intl.DateTimeFormat(locale, { timeZone: 'America/New_York', ...options });
 const time24 = ny({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const LANGUAGES = {
-  en: { day: ny({ weekday: 'long', month: 'long', day: 'numeric' }), time: ny({ hour: 'numeric', minute: '2-digit' }), at: ' at ', or: ' or ' },
-  ru: { day: ny({ weekday: 'long', month: 'long', day: 'numeric' }, 'ru-RU'), time: time24, at: ', ', or: ' или ' },
+  en: { day: ny({ weekday: 'long', month: 'long', day: 'numeric' }), time: ny({ hour: 'numeric', minute: '2-digit' }), at: ' at ', or: ' or ', near: ['today', 'tomorrow'], before: /\bon $/i },
+  ru: { day: ny({ weekday: 'long', month: 'long', day: 'numeric' }, 'ru-RU'), time: time24, at: ', ', or: ' или ', near: ['сегодня', 'завтра'], before: /(?<![а-яё])(?:во?|на) $/i },
 };
 const shortDay = ny({ month: 'long', day: 'numeric' });
 
@@ -34,14 +34,20 @@ export const visitLabel = ({ start, end }: Slot) =>
   ({ day: LANGUAGES.en.day.format(start), start: LANGUAGES.en.time.format(start), end: LANGUAGES.en.time.format(end) });
 export const slotList = (slots: Slot[]) => slots.map((s) => ({ id: idOf(s), label: label(s.start) }));
 
-/** Puts the offered times in place of {times}. Without any the text stays as it is. */
+/** Puts the offered times in place of {times}, the nearest days as "today" and "tomorrow". Without any the text stays as it is. */
 export function fillTimes(text: string, offers: string[], slots: Slot[], language: keyof typeof LANGUAGES): string {
-  const { day, time, at, or } = LANGUAGES[language];
+  const { day, time, at, or, near, before } = LANGUAGES[language];
+  const today = nyDate(Date.now());
+  const name = (start: number) => near[[today, addDays(today, 1)].indexOf(nyDate(start))] ?? day.format(start);
   const days = new Map<string, string[]>();
-  for (const { start } of slots.filter((s) => offers.includes(idOf(s)))) days.set(day.format(start), [...(days.get(day.format(start)) ?? []), time.format(start)]);
+  for (const { start } of slots.filter((s) => offers.includes(idOf(s)))) days.set(name(start), [...(days.get(name(start)) ?? []), time.format(start)]);
   if (!days.size) return text;
-  const written = [...days].map(([name, times]) => name + at + [times.slice(0, -1).join(', '), times.at(-1)].filter(Boolean).join(or)).join(or);
-  return text.replaceAll(TIMES, written);
+  const written = [...days].map(([said, times]) => said + at + [times.slice(0, -1).join(', '), times.at(-1)].filter(Boolean).join(or)).join(or);
+  return text.split(TIMES).reduce((done, rest) => {
+    // Not "on today".
+    const start = near.some((word) => written.startsWith(word)) ? done.replace(before, '') : done;
+    return start + (/(?:^|[.!?]\s+|\n)$/.test(start) ? written[0].toUpperCase() + written.slice(1) : written) + rest;
+  });
 }
 
 /** Why these offers can't be made, for the owner. Empty when all are free. */

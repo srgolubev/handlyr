@@ -58,7 +58,7 @@ Off by default, switched on per business in the settings. Switching on requires 
 
 Asked for on 2026-12-26 with a screenshot of another app. They replace the single draft that used to appear in the field.
 
-- When the customer is waiting for an answer, the open chat shows up to three different replies above the field, each with its direction and a Russian translation. One request to the model chosen for replies gives all of them.
+- When the customer is waiting for an answer, the open chat shows three different replies (fewer when the customer said goodbye) above the field, each with its direction and a Russian translation. One request to the model chosen for replies gives all of them.
 - A tapped card goes into the field, where it can be edited. Only the owner's button sends. "Другие варианты" asks for different ones.
 - New ones come by themselves after each new customer message. Hiding them is remembered on the device; then they come only on a tap. They also can be asked for while waiting for the customer.
 - The owner's own words are never replaced: with an edited text in the field the cards don't open.
@@ -67,3 +67,7 @@ Asked for on 2026-12-26 with a screenshot of another app. They replace the singl
 ## Natural replies
 
 The owner, 2026-12-26: replies that repeat the job, furniture models and the like look artificial. The fixed rules now tell the AI not to say the request back, for both businesses, in drafts, ideas and automatic replies, even where the settings ask to acknowledge every task.
+
+## Today and tomorrow
+
+Asked for on 2026-12-26. In offered times the code writes "today" and "tomorrow" by New York time, other days with their date. Reply ideas are made anew after midnight.
