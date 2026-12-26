@@ -14,6 +14,8 @@ const ACTIONS: Record<LeadStatus, { label: string; to: LeadStatus }[]> = {
 
 const QUIET = 'min-h-11 rounded-lg px-3 text-sm font-medium text-primary-700 hover:bg-neutral-100 disabled:opacity-50';
 
+export type LeadChange = { status?: LeadStatus; lostBy?: Lead['lostBy']; answered?: true; resend?: true };
+
 function Files({ list }: { list: Attachment[] }) {
   return list.map((a, i) => (
     <a key={i} href={a.url} target="_blank" rel="noopener noreferrer" className="mr-3 inline-block text-sm text-primary-700 underline underline-offset-4">
@@ -25,7 +27,7 @@ function Files({ list }: { list: Attachment[] }) {
 export default function LeadCard({ lead: l, statusLabel, onUpdate, onDelete, api }: {
   lead: Lead;
   statusLabel: string;
-  onUpdate: (id: string, change: { status?: LeadStatus; answered?: true }) => Promise<void>;
+  onUpdate: (id: string, change: LeadChange) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   /** Present when replies can go through the Thumbtack API. */
   api?: {
@@ -39,6 +41,7 @@ export default function LeadCard({ lead: l, statusLabel, onUpdate, onDelete, api
 }) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [refusing, setRefusing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [thinking, setThinking] = useState(false);
@@ -168,15 +171,31 @@ export default function LeadCard({ lead: l, statusLabel, onUpdate, onDelete, api
           <button disabled={busy} onClick={() => run(() => onDelete(l.id))} className="btn btn-sm btn-secondary">Удалить</button>
           <button onClick={() => setConfirming(false)} className="btn btn-sm">Отмена</button>
         </div>
+      ) : refusing ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-primary-100 p-3">
+          <span className="w-full text-sm"><b>Кто отказался?</b> Отметка может быть видна клиенту в Thumbtack.</span>
+          {(['customer', 'pro'] as const).map((lostBy) => (
+            <button key={lostBy} disabled={busy} onClick={() => run(async () => { await onUpdate(l.id, { status: 'lost', lostBy }); setRefusing(false); })} className="btn btn-sm btn-secondary">
+              {lostBy === 'pro' ? 'Я' : 'Клиент'}
+            </button>
+          ))}
+          <button onClick={() => setRefusing(false)} className="btn btn-sm">Отмена</button>
+        </div>
       ) : (
         <div className="mt-2 flex flex-wrap gap-1">
           {needsReply(l) && <button disabled={busy} onClick={() => run(() => onUpdate(l.id, { answered: true }))} className={QUIET}>Я ответил</button>}
           {ACTIONS[l.status].map((a) => (
-            <button key={a.to} disabled={busy} onClick={() => run(() => onUpdate(l.id, { status: a.to }))} className={QUIET}>{a.label}</button>
+            <button key={a.to} disabled={busy} onClick={() => (api && a.to === 'lost' ? setRefusing(true) : run(() => onUpdate(l.id, { status: a.to })))} className={QUIET}>{a.label}</button>
           ))}
           <button aria-expanded={open} onClick={toggle} className={QUIET}>{open ? 'Свернуть' : api ? 'Открыть и ответить' : 'Подробнее'}</button>
           {open && <button onClick={() => setConfirming(true)} className={QUIET}>Удалить</button>}
         </div>
+      )}
+      {api && l.unsent && (
+        <p className="mt-2 text-sm text-neutral-600">
+          Статус не дошёл до Thumbtack.
+          <button disabled={busy} onClick={() => run(() => onUpdate(l.id, { resend: true }))} className={QUIET}>Отправить ещё раз</button>
+        </p>
       )}
       {error && <p role="alert" className="mt-2 text-sm text-error">{error}</p>}
     </li>

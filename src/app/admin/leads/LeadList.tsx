@@ -1,13 +1,13 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { lastActivity, tabOf, type Lead, type LeadData, type LeadStatus, type LeadTab, type TtEnv } from '@/lib/admin/leads';
+import { lastActivity, tabOf, type Lead, type LeadData, type LeadTab, type TtEnv } from '@/lib/admin/leads';
 import { call } from '../api';
 import Account from './Account';
 import Connection from './Connection';
 import { when } from './format';
 import Import from './Import';
-import LeadCard from './LeadCard';
+import LeadCard, { type LeadChange } from './LeadCard';
 
 type Tab = LeadTab | 'reviews';
 const TABS: Record<Tab, { label: string; hint: string }> = {
@@ -37,6 +37,8 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   const [tab, setTab] = useState<Tab>('reply');
   const [query, setQuery] = useState('');
   const [stale, setStale] = useState('');
+  // Shown over the page: the card itself has moved to another tab by then.
+  const [notice, setNotice] = useState('');
   // Kept here: a card is rebuilt when a new message moves it to another tab.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [suggested, setSuggested] = useState<Record<string, { reply: string; russian: string }>>({});
@@ -82,9 +84,11 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
 
   const replace = (lead: Lead) => setData((d) => ({ ...d, leads: d.leads.map((l) => (l.id === lead.id ? lead : l)) }));
 
-  async function update(id: string, change: { status?: LeadStatus; answered?: true }) {
-    const { lead } = await call<{ lead: Lead }>(`/api/admin/leads/${id}${suffix}`, 'PATCH', change);
+  async function update(id: string, change: LeadChange) {
+    setNotice('');
+    const { lead, problem } = await call<{ lead: Lead; problem?: string }>(`/api/admin/leads/${id}${suffix}`, 'PATCH', change);
     replace(lead);
+    if (problem) setNotice(`${lead.name}: в админке статус сохранён, в Thumbtack нет. ${problem}`);
   }
 
   async function importLead(id: string) {
@@ -183,6 +187,12 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
       </ul>
       {(showReviews ? !data.reviews.length : !shown.length) && <p className="py-10 text-center text-neutral-600">Здесь пусто</p>}
       {data.lastEventAt && connection}
+      {notice && (
+        <div role="alert" className="fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-xl items-center gap-3 rounded-xl bg-primary-800 p-4 text-sm text-white">
+          <p className="flex-1">{notice}</p>
+          <button onClick={() => setNotice('')} className="min-h-11 px-2 font-semibold underline underline-offset-4">Закрыть</button>
+        </div>
+      )}
       {authorized && <Import onImport={importLead} />}
       {authorized && <Account env={env} authorized result={result} />}
     </div>

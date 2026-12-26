@@ -43,7 +43,9 @@ export function importLead(env: TtEnv, lead: Extract<LeadEvent, { kind: 'lead' }
   });
 }
 
-export function updateLead(env: TtEnv, id: string, change: { status?: LeadStatus; answered?: true; messages?: Message[] }): Promise<Lead | null> {
+export function updateLead(env: TtEnv, id: string, change: {
+  status?: LeadStatus; lostBy?: Lead['lostBy']; unsent?: boolean; answered?: true; messages?: Message[];
+}): Promise<Lead | null> {
   const data = dataFiles[env];
   return data.locked(async () => {
     const all = await data.read();
@@ -54,7 +56,8 @@ export function updateLead(env: TtEnv, id: string, change: { status?: LeadStatus
     const next: Lead = {
       ...lead,
       messages: mergeMessages(lead.messages, change.messages ?? []),
-      status: change.status ?? lead.status,
+      ...(change.status && { status: change.status, statusAt: new Date().toISOString(), lostBy: change.lostBy }),
+      unsent: change.unsent ?? lead.unsent,
       answeredAt: handled ? new Date().toISOString() : lead.answeredAt,
     };
     await data.write({ ...all, leads: all.leads.map((l) => (l === lead ? next : l)) });

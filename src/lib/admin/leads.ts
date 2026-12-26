@@ -41,6 +41,18 @@ export interface Lead {
   status: LeadStatus;
   /** When the owner last dealt with the lead here. Thumbtack may not send us our own replies. */
   answeredAt: string;
+  /** When the status last changed here. */
+  statusAt?: string;
+  /** Who called it off, for a lost lead. */
+  lostBy?: 'customer' | 'pro';
+  /** Thumbtack hasn't accepted the current status yet. */
+  unsent?: boolean;
+}
+
+/** The status in Thumbtack's words. The customer may see it in their chat too. */
+export function thumbtackStatus(l: Lead): string {
+  if (l.status === 'lost') return l.lostBy === 'pro' ? 'pro_cancel' : 'customer_cancel';
+  return { open: 'not_scheduled', booked: 'appt_scheduled', done: 'job_complete' }[l.status];
 }
 
 export interface Review {
@@ -61,7 +73,7 @@ export interface LeadData {
 export const emptyLeadData = (): LeadData => ({ leads: [], reviews: [], lastEventAt: '' });
 
 export type LeadEvent =
-  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt'> }
+  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt' | 'statusAt' | 'lostBy' | 'unsent'> }
   | { kind: 'message'; leadId: string; name: string; message: Message }
   | { kind: 'review'; review: Review }
   | { kind: 'ignored' };
@@ -181,7 +193,7 @@ export function applyEvent(data: LeadData, event: LeadEvent, now: string): LeadD
   if (event.kind === 'lead') {
     const known = data.leads.find((l) => l.id === event.lead.id);
     const lead: Lead = {
-      messages: known?.messages ?? [], status: known?.status ?? 'open', answeredAt: known?.answeredAt ?? '', ...event.lead,
+      messages: [], status: 'open', answeredAt: '', ...known, ...event.lead,
     };
     next.leads = known ? data.leads.map((l) => (l === known ? lead : l)) : [lead, ...data.leads];
   } else if (event.kind === 'message') {

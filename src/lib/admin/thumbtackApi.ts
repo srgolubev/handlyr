@@ -4,7 +4,7 @@ import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { refuse, isSignedIn } from './auth';
 import { jsonFile } from './jsonFile';
-import { parseEvent, parseMessage, type Message, type TtEnv } from './leads';
+import { parseEvent, parseMessage, thumbtackStatus, type Lead, type Message, type TtEnv } from './leads';
 
 // Thumbtack Partner API: https://developers.thumbtack.com/docs
 // Staging is Thumbtack's sandbox. Its keys, tokens and leads never mix with the real ones.
@@ -34,6 +34,7 @@ const SCOPES = [
   'offline_access',
   'supply::businesses.list',
   'supply::negotiations.read',
+  'supply::negotiations.write',
   'supply::messages.read',
   'supply::messages.write',
   'supply::webhooks.read',
@@ -236,6 +237,20 @@ export async function sendMessage(env: TtEnv, leadId: string, text: string): Pro
   } catch (e) {
     if (e instanceof ThumbtackError && (e.status === 0 || e.status >= 500)) {
       throw new ThumbtackError('Неизвестно, дошло ли сообщение. Проверьте переписку, прежде чем отправлять ещё раз', e.status);
+    }
+    throw e;
+  }
+}
+
+/** Tells Thumbtack where the job stands. */
+export async function sendStatus(env: TtEnv, lead: Lead): Promise<void> {
+  try {
+    await api(env, 'POST', `/negotiations/${seg(lead.id)}/job-status`, {
+      status: thumbtackStatus(lead), partnerStatusChangedAt: lead.statusAt ?? now(),
+    });
+  } catch (e) {
+    if (e instanceof ThumbtackError && e.status === 403) {
+      throw new ThumbtackError('Thumbtack не дал права менять статус. Нажмите внизу страницы «Войти заново»', 403);
     }
     throw e;
   }
