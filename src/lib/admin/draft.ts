@@ -3,8 +3,9 @@ import { askJson } from './ai';
 import { AiError, type Part } from './aiError';
 import type { AiModel } from './aiModels';
 import { autoPrompt, systemPrompt } from './draftRules';
-import type { Lead } from './leads';
+import { isPhoto, type Lead } from './leads';
 import { customerWords, fillTimes, IN_DRAFT, slotList, timeFlaws } from './offer';
+import { photosForAi } from './photos';
 import type { Rules } from './rules';
 import type { Slot } from './slots';
 
@@ -23,9 +24,6 @@ const SCHEMA = {
   additionalProperties: false,
 };
 const MAX_PHOTOS = 4;
-const IMAGE = /\.(jpe?g|png|webp|gif)$/i;
-
-const isPhoto = (a: { name: string; url: string }) => IMAGE.test(a.name) || IMAGE.test(new URL(a.url).pathname);
 
 /** What the AI sees. The phone and address stay here: a reply doesn't need them. */
 function describe(lead: Lead, photosAttached: number, slots: Slot[] | null): string {
@@ -43,11 +41,11 @@ function describe(lead: Lead, photosAttached: number, slots: Slot[] | null): str
   }, null, 1)}\n</lead>`;
 }
 
-/** The lead with its photos, and the same without them: Thumbtack's photo links may be private or expired. */
-function ask(lead: Lead, task: string, slots: Slot[] | null): { content: Part[]; lighter?: Part[] } {
-  const photos = [...lead.attachments, ...lead.messages.flatMap((m) => m.attachments)].filter(isPhoto).slice(-MAX_PHOTOS);
+/** The lead with its photos, and the same without them: the AI may refuse one. */
+async function ask(lead: Lead, task: string, slots: Slot[] | null): Promise<{ content: Part[]; lighter?: Part[] }> {
+  const photos = await photosForAi([...lead.attachments, ...lead.messages.flatMap((m) => m.attachments)].filter(isPhoto).slice(-MAX_PHOTOS));
   const content = (images: typeof photos): Part[] => [
-    ...images.map((p) => ({ type: 'image' as const, url: p.url })),
+    ...images.map((p) => ({ type: 'image' as const, jpeg: p })),
     { type: 'text', text: `${describe(lead, images.length, slots)}\n\n${task}` },
   ];
   return { content: content(photos), lighter: photos.length ? content([]) : undefined };
@@ -66,7 +64,7 @@ export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish:
     current ? 'Rewrite the current draft.' : 'Write the next reply to this customer.',
   ].filter(Boolean).join('\n\n');
   const { reply, russian, offers } = await askJson<Partial<Draft & { offers: string[] }>>(model, {
-    system: systemPrompt(rules, slots !== null), schema: SCHEMA, ...ask(lead, task, slots),
+    system: systemPrompt(rules, slots !== null), schema: SCHEMA, ...(await ask(lead, task, slots)),
   });
   if (typeof reply !== 'string' || !reply.trim() || typeof russian !== 'string') throw new AiError('ИИ не смог написать черновик. Попробуйте ещё раз');
   const ids = idsOf(offers);
@@ -124,7 +122,7 @@ export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: key
   const slots = off ? null : times;
   const got = await askJson<Partial<Decision> & { send?: boolean; job_clear?: boolean }>(model, {
     system: autoPrompt(rules, off ? 'off' : slots !== null), schema: off ? DECISION : DECISION_WITH_TIMES,
-    ...ask(lead, `${nowInNewYork()} ${TASKS[kind]}${!off && kind === 'followup' ? NO_TIMES : ''}`, slots),
+    ...(await ask(lead, `${nowInNewYork()} ${TASKS[kind]}${!off && kind === 'followup' ? NO_TIMES : ''}`, slots)),
   });
   const reason = typeof got.reason === 'string' ? got.reason.trim().slice(0, 300) : '';
   const silent = (why: string): Decision => ({ reply: '', russian: '', offers: [], finished: true, reason: why });

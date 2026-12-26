@@ -5,7 +5,7 @@ import path from 'node:path';
 import { after, afterEach, before, mock, test } from 'node:test';
 import type { Question } from './aiError';
 
-// What happens to a question with photos when a fake OpenAI can't open them.
+// What happens to a question with photos when a fake OpenAI doesn't take them.
 
 const dir = mkdtempSync(path.join(tmpdir(), 'chatgpt-'));
 process.env.ADMIN_DATA_DIR = dir;
@@ -23,7 +23,7 @@ afterEach(() => mock.restoreAll());
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 const text = { type: 'text' as const, text: 'Hi' };
-const question: Question = { system: 's', schema: {}, content: [{ type: 'image', url: 'https://example.com/a.png' }, text], lighter: [text] };
+const question: Question = { system: 's', schema: {}, content: [{ type: 'image', jpeg: 'AAAA' }, text], lighter: [text] };
 
 const stream = (event: { type: string; [key: string]: unknown }) =>
   new Response(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
