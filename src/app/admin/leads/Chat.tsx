@@ -237,7 +237,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
           )}
           {l.address && <p className="flex min-w-0 items-center gap-1.5 text-neutral-600"><Icon name="pin" size={15} /><span className="min-w-0 truncate">{l.address}</span></p>}
           {visit && (
-            <div className="min-w-56 flex-1">
+            <div className={unconfirmed && 'w-full'}>
               <div className="flex flex-wrap items-center gap-x-3">
                 <p className="font-semibold text-primary-800">{visit.start ? `Записан на ${when(visit.start)}` : 'Визит записан'}{visit.end && `–${clock(visit.end)}`}</p>
                 {visit.jobUrl && <a href={visit.jobUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-700">Открыть в Jobber</a>}
