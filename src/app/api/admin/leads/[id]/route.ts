@@ -10,11 +10,13 @@ export const PATCH = (req: Request, { params }: Ctx) => adminRoute(req, async (e
   const { id } = await params;
   const body = await req.json().catch(() => null);
   if (body?.resend === true) return report(env, id);
-  const status = LEAD_STATUSES.find((s) => s === body?.status);
+  const status = LEAD_STATUSES.find((s) => s === body?.status && s !== 'archived');
   const answered = body?.answered === true ? true : undefined;
   if (!status && !answered) return bad('Неверные данные');
   const lostBy = status !== 'lost' ? undefined : body.lostBy === 'pro' ? 'pro' : 'customer';
-  const reporting = status !== undefined && (await isAuthorized(env));
+  // Taking a lead out of the archive changes nothing for Thumbtack.
+  const archived = (await readLeads(env)).leads.find((l) => l.id === id)?.status === 'archived';
+  const reporting = status !== undefined && !(archived && status === 'open') && (await isAuthorized(env));
   const lead = await updateLead(env, id, { status, lostBy, answered, unsent: status && reporting });
   if (!lead) return bad('Лид не найден', 404);
   return reporting ? report(env, id) : NextResponse.json({ lead });

@@ -314,7 +314,7 @@ export async function adminRoute(req: Request, run: (env: TtEnv) => Promise<Resp
     return await run(envOf(req));
   } catch (e) {
     // Not Thumbtack's own status: a 401 here would look like an expired admin sign-in.
-    if (e instanceof ThumbtackError) return NextResponse.json({ error: e.message }, { status: 502 });
+    if (e instanceof ThumbtackError) return NextResponse.json({ error: e.message }, { status: e.status === 429 ? 429 : 502 });
     throw e;
   }
 }

@@ -4,7 +4,8 @@
 /** Staging is Thumbtack's sandbox. */
 export type TtEnv = 'production' | 'staging';
 
-export const LEAD_STATUSES = ['open', 'booked', 'done', 'lost'] as const;
+export const LEAD_STATUSES = ['open', 'booked', 'done', 'lost', 'archived'] as const;
+/** 'archived' is for old leads loaded by hand. Thumbtack doesn't know about it. */
 export type LeadStatus = (typeof LEAD_STATUSES)[number];
 
 export interface Attachment {
@@ -52,7 +53,7 @@ export interface Lead {
 /** The status in Thumbtack's words. The customer may see it in their chat too. */
 export function thumbtackStatus(l: Lead): string {
   if (l.status === 'lost') return l.lostBy === 'pro' ? 'pro_cancel' : 'customer_cancel';
-  return { open: 'not_scheduled', booked: 'appt_scheduled', done: 'job_complete' }[l.status];
+  return { open: 'not_scheduled', booked: 'appt_scheduled', done: 'job_complete', archived: 'not_scheduled' }[l.status];
 }
 
 export interface Review {
@@ -204,7 +205,7 @@ export function applyEvent(data: LeadData, event: LeadEvent, now: string): LeadD
       times: [], attachments: [], estimate: '', leadPrice: '', createdAt: message.sentAt, messages: [], status: 'open', answeredAt: '',
     };
     if (lead.messages.some((m) => m.id === message.id)) return next;
-    const updated = { ...lead, messages: mergeMessages(lead.messages, [message]) };
+    const updated = unarchive({ ...lead, messages: mergeMessages(lead.messages, [message]) });
     next.leads = [updated, ...data.leads.filter((l) => l.id !== leadId)];
   } else if (event.kind === 'review') {
     next.reviews = [event.review, ...data.reviews.filter((r) => r.id !== event.review.id)];
@@ -215,6 +216,10 @@ export function applyEvent(data: LeadData, event: LeadEvent, now: string): LeadD
 const latest = (times: string[]) => times.reduce((a, b) => (b > a ? b : a), '');
 
 export const lastActivity = (l: Lead) => latest([l.createdAt, ...l.messages.map((m) => m.sentAt)]);
+
+/** Brings an archived lead back once anyone writes in it again. */
+export const unarchive = (l: Lead): Lead =>
+  l.status === 'archived' && l.messages.some((m) => m.sentAt > l.answeredAt) ? { ...l, status: 'open' } : l;
 
 /** True when the customer wrote last. Also for closed leads: they may come back. */
 export function needsReply(l: Lead): boolean {
@@ -229,7 +234,7 @@ export function draftFit(l: Lead): 'yes' | 'no' | 'unknown' {
   return /handlyr/i.test(l.business) ? 'yes' : 'no';
 }
 
-export type LeadTab = 'reply' | 'waiting' | 'booked' | 'done' | 'lost';
+export type LeadTab = 'reply' | 'waiting' | 'booked' | 'done' | 'lost' | 'archived';
 export function tabOf(l: Lead): LeadTab {
   if (needsReply(l)) return 'reply';
   return l.status === 'open' ? 'waiting' : l.status;

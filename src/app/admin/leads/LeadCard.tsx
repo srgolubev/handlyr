@@ -10,6 +10,7 @@ const ACTIONS: Record<LeadStatus, { label: string; to: LeadStatus }[]> = {
   booked: [{ label: 'Сделано', to: 'done' }, { label: 'Вернуть в работу', to: 'open' }, { label: 'Отказ', to: 'lost' }],
   done: [{ label: 'Вернуть в работу', to: 'open' }],
   lost: [{ label: 'Вернуть в работу', to: 'open' }],
+  archived: [{ label: 'Вернуть в работу', to: 'open' }],
 };
 
 const QUIET = 'min-h-11 rounded-lg px-3 text-sm font-medium text-primary-700 hover:bg-neutral-100 disabled:opacity-50';

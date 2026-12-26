@@ -16,8 +16,11 @@ const TABS: Record<Tab, { label: string; hint: string }> = {
   booked: { label: 'Назначено', hint: 'Договорились о визите.' },
   done: { label: 'Сделано', hint: 'Работа закончена.' },
   lost: { label: 'Отказ', hint: 'Не договорились.' },
+  archived: { label: 'Архив', hint: 'Старые заявки. Если клиент напишет, чат вернётся в «Ответить».' },
   reviews: { label: 'Отзывы Thumbtack', hint: 'Новые отзывы с момента подключения.' },
 };
+
+const PAGE = 50;
 
 export default function LeadList({ env, initial, connected, webhookUser, webhookUrl, hasKeys, authorized, drafting, result }: {
   env: TtEnv;
@@ -36,6 +39,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   const [data, setData] = useState(initial);
   const [tab, setTab] = useState<Tab>('reply');
   const [query, setQuery] = useState('');
+  const [limit, setLimit] = useState(PAGE);
   const [stale, setStale] = useState('');
   // Shown over the page: the card itself has moved to another tab by then.
   const [notice, setNotice] = useState('');
@@ -46,14 +50,18 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   const sent = useRef<Record<string, number>>({});
   const suffix = `?env=${env}`;
 
+  const seen = useRef('');
+
   // Pick up new leads while the page is open.
   useEffect(() => {
     async function refresh() {
       if (document.hidden) return;
       try {
-        const res = await fetch(`/api/admin/leads?env=${env}`);
+        const res = await fetch(`/api/admin/leads?env=${env}&seen=${seen.current}`);
         if (!res.ok) throw new Error(res.status === 401 ? 'Вход истёк. Обновите страницу и войдите заново.' : '');
-        setData(await res.json());
+        const { tag, data: fresh } = await res.json();
+        seen.current = tag;
+        if (fresh) setData(fresh);
         setStale('');
       } catch (err) {
         setStale((err as Error).message.startsWith('Вход') ? (err as Error).message : 'Не удаётся обновить список. Он мог устареть.');
@@ -68,7 +76,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   }, [env]);
 
   const counts = useMemo(() => {
-    const n: Record<Tab, number> = { reply: 0, waiting: 0, booked: 0, done: 0, lost: 0, reviews: data.reviews.length };
+    const n: Record<Tab, number> = { reply: 0, waiting: 0, booked: 0, done: 0, lost: 0, archived: 0, reviews: data.reviews.length };
     data.leads.forEach((l) => n[tabOf(l)]++);
     return n;
   }, [data]);
@@ -92,7 +100,20 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   }
 
   async function importLead(id: string) {
-    const { lead } = await call<{ lead: Lead }>(`/api/admin/leads${suffix}`, 'POST', { id });
+    // Already here in full, for example when a long list is pasted again.
+    const known = data.leads.find((l) => l.id === id && l.category);
+    if (known) return known;
+    let res: Response;
+    for (let attempt = 0; ; attempt++) {
+      res = await fetch(`/api/admin/leads${suffix}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }),
+      });
+      if (res.status !== 429 || attempt === 5) break;
+      await new Promise((done) => setTimeout(done, 20_000));
+    }
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || 'Сайт не ответил');
+    const lead: Lead = body.lead;
     setData((d) => ({ ...d, leads: [lead, ...d.leads.filter((l) => l.id !== lead.id)] }));
     return lead;
   }
@@ -147,7 +168,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
       {stale && <p role="alert" className="mt-3 text-sm text-error">{stale}</p>}
 
       <input
-        type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+        type="search" value={query} onChange={(e) => { setQuery(e.target.value); setLimit(PAGE); }}
         placeholder="Найти по имени, телефону, услуге" aria-label="Найти по имени, телефону, услуге"
         className="mt-4 min-h-12 w-full rounded-xl border border-neutral-300 bg-white px-4 text-base"
       />
@@ -157,7 +178,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
           return (
             <button
               key={t} aria-pressed={active}
-              onClick={() => { setTab(t); setQuery(''); }}
+              onClick={() => { setTab(t); setQuery(''); setLimit(PAGE); }}
               className={`min-h-11 rounded-full border px-4 text-sm font-semibold ${
                 active ? 'border-primary-800 bg-primary-800 text-white' : 'border-neutral-300 bg-white text-neutral-600'
               }`}
@@ -178,13 +199,16 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
               {r.text && <p className="mt-2 whitespace-pre-line text-[15px] leading-relaxed [overflow-wrap:anywhere]">{r.text}</p>}
             </li>
           ))
-          : shown.map((l) => (
+          : shown.slice(0, limit).map((l) => (
             <LeadCard
               key={l.id} lead={l} statusLabel={q ? TABS[tabOf(l)].label : ''} onUpdate={update} onDelete={remove}
               api={authorized ? { draft: drafts[l.id] ?? '', onDraft: (text) => setDrafts((d) => ({ ...d, [l.id]: text })), onOpen: loadHistory, onSend: send, suggested: suggested[l.id], onSuggest: drafting ? suggest : undefined } : undefined}
             />
           ))}
       </ul>
+      {!showReviews && shown.length > limit && (
+        <button onClick={() => setLimit(limit + PAGE)} className="btn btn-md btn-outline-dark mt-3 w-full">Показать ещё</button>
+      )}
       {(showReviews ? !data.reviews.length : !shown.length) && <p className="py-10 text-center text-neutral-600">Здесь пусто</p>}
       {data.lastEventAt && connection}
       {notice && (

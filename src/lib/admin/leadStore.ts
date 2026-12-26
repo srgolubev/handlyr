@@ -2,7 +2,7 @@ import 'server-only';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { jsonFile } from './jsonFile';
 import {
-  applyEvent, emptyLeadData, mergeMessages, type Lead, type LeadData, type LeadEvent, type LeadStatus, type Message, type TtEnv,
+  applyEvent, emptyLeadData, lastActivity, mergeMessages, unarchive, type Lead, type LeadData, type LeadEvent, type LeadStatus, type Message, type TtEnv,
 } from './leads';
 
 interface Access {
@@ -30,14 +30,24 @@ export function saveEvent(env: TtEnv, event: LeadEvent): Promise<void> {
   return data.locked(async () => data.write(applyEvent(await data.read(), event, new Date().toISOString())));
 }
 
-/** Adds a lead loaded by hand. Unlike an event, it says nothing about whether webhooks work. */
+const ARCHIVE_AFTER = 14 * 24 * 3600_000;
+
+/**
+ * Adds a lead loaded by hand. Unlike an event, it says nothing about whether webhooks work.
+ * Leads that went quiet long ago are archived, so they don't bury the ones to answer.
+ */
 export function importLead(env: TtEnv, lead: Extract<LeadEvent, { kind: 'lead' }>['lead'], messages: Message[]): Promise<Lead> {
   const data = dataFiles[env];
   return data.locked(async () => {
     const all = await data.read();
+    const isNew = !all.leads.some((l) => l.id === lead.id);
     const next = applyEvent(all, { kind: 'lead', lead }, all.lastEventAt);
     const saved = next.leads.find((l) => l.id === lead.id)!;
     saved.messages = mergeMessages(saved.messages, messages);
+    if (isNew && Date.now() - Date.parse(lastActivity(saved)) > ARCHIVE_AFTER) {
+      saved.status = 'archived';
+      saved.answeredAt = new Date().toISOString();
+    }
     await data.write(next);
     return saved;
   });
@@ -53,13 +63,15 @@ export function updateLead(env: TtEnv, id: string, change: {
     if (!lead) return null;
     // Booking or closing a lead also means its last message is dealt with.
     const handled = change.answered || (change.status && change.status !== 'open');
-    const next: Lead = {
+    const next = unarchive({
       ...lead,
+      // Answering an archived lead brings it back.
+      ...(change.answered && lead.status === 'archived' && { status: 'open' as const }),
       messages: mergeMessages(lead.messages, change.messages ?? []),
       ...(change.status && { status: change.status, statusAt: new Date().toISOString(), lostBy: change.lostBy }),
       unsent: change.unsent ?? lead.unsent,
       answeredAt: handled ? new Date().toISOString() : lead.answeredAt,
-    };
+    });
     await data.write({ ...all, leads: all.leads.map((l) => (l === lead ? next : l)) });
     return next;
   });
