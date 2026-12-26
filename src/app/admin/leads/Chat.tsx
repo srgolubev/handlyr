@@ -159,11 +159,17 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
     const fit = () => {
       if (view.scale > 1.01) return; // Zoomed in by hand.
       screen.current?.style.setProperty('--chat-h', `${view.height}px`);
-      window.scrollTo({ top: 0, behavior: 'instant' });
+      // No room for the home bar while the keyboard covers it.
+      const typing = window.innerHeight - view.height > 150;
+      screen.current?.style.setProperty('--chat-b', typing ? '0px' : 'env(safe-area-inset-bottom)');
+      // It also slides the page up, in a home screen app only after the resize. Slide back, and follow it until then.
+      if (view.offsetTop > 0 || window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'instant' });
+      screen.current?.style.setProperty('--chat-top', `${view.offsetTop}px`);
     };
     fit();
-    view.addEventListener('resize', fit);
-    return () => view.removeEventListener('resize', fit);
+    const events = ['resize', 'scroll'] as const;
+    events.forEach((e) => view.addEventListener(e, fit));
+    return () => events.forEach((e) => view.removeEventListener(e, fit));
   }, []);
 
   useEffect(() => {
@@ -200,7 +206,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
   const aiReady = Boolean(api?.onSuggest && profile && api.ready[profile]);
 
   return (
-    <div ref={screen} className="chat-in fixed inset-x-0 top-0 z-40 flex h-[var(--chat-h,100dvh)] min-w-0 flex-col lg:static lg:z-auto lg:h-full lg:flex-1">
+    <div ref={screen} className="chat-in fixed inset-x-0 top-[var(--chat-top,0px)] z-40 flex h-[var(--chat-h,100dvh)] min-w-0 flex-col lg:static lg:z-auto lg:h-full lg:flex-1">
       <header className="flex shrink-0 items-center gap-1 border-b border-neutral-200 bg-white px-1.5 py-1.5 lg:px-4">
         <button onClick={onBack} aria-label="Назад к списку" className={`${ROUND} text-primary-700 hover:bg-neutral-100 lg:hidden`}><Icon name="back" size={26} /></button>
         <Avatar id={l.id} name={l.name} small />
@@ -308,7 +314,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
         </div>
       </div>
 
-      <div className="shrink-0 border-t border-neutral-200 bg-white pb-[env(safe-area-inset-bottom)]">
+      <div className="shrink-0 border-t border-neutral-200 bg-white pb-[var(--chat-b,env(safe-area-inset-bottom))]">
         <div className="mx-auto max-w-3xl px-2 py-2">
           {error && !sheet && <p role="alert" className="px-2 pb-2 text-sm text-error">{error}</p>}
           {api ? (
