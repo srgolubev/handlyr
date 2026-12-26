@@ -5,12 +5,14 @@ import { canAsk, readChoice } from '@/lib/admin/ai';
 import { isReady } from '@/lib/admin/rules';
 import { readSettings } from '@/lib/admin/settingsStore';
 import { hasKeys, isAuthorized, webhookUrl } from '@/lib/admin/thumbtackApi';
-import AdminNav from '../AdminNav';
+import AdminShell from '../AdminShell';
 import LoginForm from '../LoginForm';
 import LeadList from './LeadList';
 
 export const metadata: Metadata = {
-  title: 'Лиды',
+  title: 'Чаты',
+  // Safari would turn numbers in the page into links before React starts, and break it.
+  formatDetection: { telephone: false, address: false, date: false, email: false },
   robots: { index: false, follow: false },
 };
 
@@ -25,14 +27,13 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
   return (
     <main lang="ru" className="min-h-[100svh] bg-neutral-50 text-text-dark">
       {signedIn ? (
-        <>
-          <AdminNav current="/admin/leads" />
+        <AdminShell current="/admin/leads">
           <LeadList
             key={env} env={env} initial={await readLeads(env)}
             connected={await isConnected(env)} webhookUser={WEBHOOK_USER} webhookUrl={webhookUrl(env)}
             hasKeys={hasKeys(env)} authorized={await isAuthorized(env)} canDraft={canAsk(ai.replies)} canTranslate={canAsk(ai.translations)} ready={{ handlyr: isReady(settings.handlyr.current), computer: isReady(settings.computer.current) }} result={typeof query.api === 'string' ? query.api : ''}
           />
-        </>
+        </AdminShell>
       ) : (
         <LoginForm />
       )}

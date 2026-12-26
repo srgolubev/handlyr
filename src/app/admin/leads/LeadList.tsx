@@ -1,10 +1,12 @@
 'use client';
 
 import { useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { lastActivity, tabOf, type Lead, type LeadData, type LeadTab, type TtEnv } from '@/lib/admin/leads';
 import { PROFILES, profileOf, type ProfileId } from '@/lib/admin/rules';
 import { call } from '../api';
+import Icon from '../Icon';
+import Sheet from '../Sheet';
 import Account from './Account';
 import Chat, { type LeadChange } from './Chat';
 import Connection from './Connection';
@@ -65,26 +67,24 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   const params = useSearchParams();
   const opened = data.leads.find((l) => l.id === params.get('lead'));
   const isOpen = Boolean(opened);
-  const listScroll = useRef<number | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  /** Whether "back" returns to the list, or the chat was opened by a link. */
+  const pushed = useRef(false);
   const hrefOf = (id: string) => `/admin/leads?${env === 'staging' ? 'env=staging&' : ''}lead=${encodeURIComponent(id)}`;
 
   function openChat(id: string) {
-    listScroll.current = window.scrollY;
     setNotice('');
+    // On a computer chats are switched side by side: "back" should still leave them in one step.
+    if (isOpen) return window.history.replaceState(null, '', hrefOf(id));
+    pushed.current = true;
     window.history.pushState(null, '', hrefOf(id));
   }
 
   function closeChat() {
-    // Without a remembered place the chat was opened by a link, and there is no list to go back to.
-    if (listScroll.current !== null) window.history.back();
+    if (pushed.current) window.history.back();
     else window.history.replaceState(null, '', env === 'staging' ? '/admin/leads?env=staging' : '/admin/leads');
+    pushed.current = false;
   }
-
-  useLayoutEffect(() => {
-    if (isOpen || listScroll.current === null) return;
-    window.scrollTo({ top: listScroll.current, behavior: 'instant' });
-    listScroll.current = null;
-  }, [isOpen]);
 
   // Pick up new leads while the page is open.
   useEffect(() => {
@@ -198,97 +198,124 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     <Connection connected={connected} url={webhookUrl} user={webhookUser} lastEventAt={data.lastEventAt} endpoint={`/api/admin/thumbtack${suffix}`} />
   );
 
-  const account = hasKeys || result !== '';
+  // Until everything works it's in sight, then it moves behind the button.
+  const setUp = authorized && data.lastEventAt !== '' && (result === '' || result === 'ok');
+  const setup = (
+    <>
+      {(hasKeys || result !== '') && <Account env={env} authorized={authorized} result={result} />}
+      {connection}
+    </>
+  );
 
   return (
-    <>
-    {opened && (
-      <Chat
-        key={opened.id} lead={opened} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onDelete={remove}
-        onTranslate={canTranslate ? translate : undefined}
-        api={authorized ? {
-          draft: drafts[opened.id] ?? '', onDraft: (text) => setDrafts((d) => ({ ...d, [opened.id]: text })), onLoad: loadHistory, onSend: send,
-          suggested: suggested[opened.id], onSuggest: canDraft ? suggest : undefined, ready,
-        } : undefined}
-      />
-    )}
-    {/* Hidden, not removed: a running import and the search stay as they were. */}
-    <div hidden={isOpen} className="mx-auto max-w-2xl px-4 py-6">
-      <h1 className="font-heading text-2xl font-extrabold text-primary-800">Лиды Thumbtack</h1>
-      {env === 'staging' && (
-        <p className="mt-3 rounded-xl bg-primary-100 p-3 text-sm">
-          Тестовая среда. Настоящие клиенты здесь не появляются. <a href="/admin/leads" className="text-primary-700 underline underline-offset-4">К настоящим лидам</a>
-        </p>
-      )}
-      {account && !authorized && <Account env={env} authorized={false} result={result} />}
-      {!data.lastEventAt && connection}
-      {stale && <p role="alert" className="mt-3 text-sm text-error">{stale}</p>}
+    <div className="flex h-full bg-white">
+      {/* Under an open chat on a phone. Not removed: its place and the search stay as they were. */}
+      <section aria-label="Список чатов" className={`flex min-w-0 flex-1 flex-col lg:w-96 lg:flex-none lg:border-r lg:border-neutral-200 ${isOpen ? 'max-lg:invisible' : ''}`}>
+        <div className="shrink-0 border-b border-neutral-200 px-4 pb-2 pt-3">
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="font-heading text-[28px] font-extrabold leading-tight text-primary-900">Чаты</h1>
+            <button onClick={() => setConnecting(true)} aria-label="Подключение Thumbtack и старые заявки" className="-mr-2 flex size-11 items-center justify-center rounded-full text-primary-700 hover:bg-neutral-100"><Icon name="more" /></button>
+          </div>
+          <div className="relative mt-1 text-neutral-600">
+            <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center"><Icon name="search" size={18} /></span>
+            <input
+              type="search" value={query} onChange={(e) => { setQuery(e.target.value); setLimit(PAGE); }}
+              placeholder="Имя, телефон или услуга" aria-label="Найти по имени, телефону, услуге"
+              className="min-h-11 w-full rounded-full bg-neutral-100 pl-10 pr-4 text-base text-text-dark placeholder:text-neutral-600"
+            />
+          </div>
+          {businesses.length > 1 && (
+            <div role="group" aria-label="Бизнес" className="mt-1 flex gap-5 overflow-x-auto [scrollbar-width:none]">
+              {[{ id: '' as const, name: 'Все' }, ...businesses].map((b) => (
+                <button
+                  key={b.id} aria-pressed={business === b.id} onClick={() => { setBusiness(b.id); setLimit(PAGE); }}
+                  className={`min-h-11 shrink-0 text-sm font-semibold ${business === b.id ? 'text-primary-700 underline decoration-2 underline-offset-8' : 'text-neutral-600'}`}
+                >
+                  {b.name}
+                </button>
+              ))}
+            </div>
+          )}
+          <nav aria-label="Статусы" className={`-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none] ${businesses.length > 1 ? '' : 'mt-2'}`}>
+            {(Object.keys(TABS) as Tab[]).map((t) => {
+              const active = !q && t === tab;
+              return (
+                <button
+                  key={t} aria-pressed={active}
+                  onClick={(e) => {
+                    setTab(t); setQuery(''); setLimit(PAGE);
+                    e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+                  }}
+                  className={`min-h-11 shrink-0 rounded-full px-4 text-sm font-semibold ${active ? 'bg-primary-800 text-white' : 'text-neutral-600 hover:bg-neutral-100'}`}
+                >
+                  {TABS[t].label}{counts[t] > 0 && <span className={active ? 'text-primary-200' : t === 'reply' ? 'text-accent-700' : ''}> {counts[t]}</span>}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
 
-      <input
-        type="search" value={query} onChange={(e) => { setQuery(e.target.value); setLimit(PAGE); }}
-        placeholder="Найти по имени, телефону, услуге" aria-label="Найти по имени, телефону, услуге"
-        className="mt-4 min-h-12 w-full rounded-xl border border-neutral-300 bg-white px-4 text-base"
-      />
-      {businesses.length > 1 && (
-        <div role="group" aria-label="Бизнес" className="mt-3 flex flex-wrap gap-x-5">
-          {[{ id: '' as const, name: 'Все' }, ...businesses].map((b) => (
-            <button
-              key={b.id} aria-pressed={business === b.id} onClick={() => { setBusiness(b.id); setLimit(PAGE); }}
-              className={`min-h-11 border-b-2 text-sm font-semibold ${business === b.id ? 'border-primary-800 text-primary-800' : 'border-transparent text-neutral-600'}`}
-            >
-              {b.name}
-            </button>
-          ))}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+          {env === 'staging' && (
+            <p className="m-2 rounded-xl bg-primary-100 p-3 text-sm">
+              Тестовая среда. Настоящие клиенты здесь не появляются. <a href="/admin/leads" className="text-primary-700 underline underline-offset-4">К настоящим чатам</a>
+            </p>
+          )}
+          {!setUp && <div className="px-2 pb-3">{setup}</div>}
+          {stale && <p role="alert" className="p-2 text-sm text-error">{stale}</p>}
+          {q && <p role="status" className="px-3 py-1 text-sm text-neutral-600">Найдено: {shown.length}</p>}
+          <ul>
+            {showReviews
+              ? data.reviews.map((r) => (
+                <li key={r.id} className="border-b border-neutral-200 px-3 py-3">
+                  <h2 className="font-semibold">{r.name || 'Без имени'} · {r.rating} из 5</h2>
+                  <p className="text-xs text-neutral-600">{when(r.createdAt)}</p>
+                  {r.text && <p className="mt-1 whitespace-pre-line text-[15px] leading-relaxed [overflow-wrap:anywhere]">{r.text}</p>}
+                </li>
+              ))
+              : shown.slice(0, limit).map((l) => (
+                <LeadCard
+                  key={l.id} lead={l} statusLabel={q ? TABS[tabOf(l)].label : ''} translated={translated} selected={l.id === opened?.id}
+                  showBusiness={businesses.length > 1 && !business} href={hrefOf(l.id)} onOpen={() => openChat(l.id)}
+                />
+              ))}
+          </ul>
+          {!showReviews && shown.length > limit && (
+            <button onClick={() => setLimit(limit + PAGE)} className="min-h-12 w-full rounded-2xl font-semibold text-primary-700 hover:bg-neutral-100">Показать ещё</button>
+          )}
+          {(showReviews ? !data.reviews.length : !shown.length) && (
+            <p className="mx-auto max-w-64 py-14 text-center text-neutral-600">{q ? 'Никого не нашлось' : <><b className="block text-text-dark">Здесь пусто</b>{TABS[tab].hint}</>}</p>
+          )}
+        </div>
+      </section>
+
+      {opened ? (
+        <Chat
+          key={opened.id} lead={opened} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onDelete={remove}
+          onTranslate={canTranslate ? translate : undefined}
+          api={authorized ? {
+            draft: drafts[opened.id] ?? '', onDraft: (text) => setDrafts((d) => ({ ...d, [opened.id]: text })), onLoad: loadHistory, onSend: send,
+            suggested: suggested[opened.id], onSuggest: canDraft ? suggest : undefined, ready,
+          } : undefined}
+        />
+      ) : (
+        <div className="chat-wall hidden flex-1 items-center justify-center lg:flex">
+          <p className="rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-neutral-600">Выберите чат слева</p>
         </div>
       )}
-      <nav aria-label="Статусы" className="mt-4 flex flex-wrap gap-2">
-        {(Object.keys(TABS) as Tab[]).map((t) => {
-          const active = !q && t === tab;
-          return (
-            <button
-              key={t} aria-pressed={active}
-              onClick={() => { setTab(t); setQuery(''); setLimit(PAGE); }}
-              className={`min-h-11 rounded-full border px-4 text-sm font-semibold ${
-                active ? 'border-primary-800 bg-primary-800 text-white' : 'border-neutral-300 bg-white text-neutral-600'
-              }`}
-            >
-              {TABS[t].label} {counts[t]}
-            </button>
-          );
-        })}
-      </nav>
-      <p className="mt-4 text-sm text-neutral-600">{q ? `Найдено: ${shown.length}` : TABS[tab].hint}</p>
 
-      <ul className="mt-3 flex flex-col gap-3">
-        {showReviews
-          ? data.reviews.map((r) => (
-            <li key={r.id} className="card p-4">
-              <h2 className="font-heading text-lg font-bold">{r.name || 'Без имени'} · {r.rating} из 5</h2>
-              <p className="text-sm text-neutral-600">{when(r.createdAt)}</p>
-              {r.text && <p className="mt-2 whitespace-pre-line text-[15px] leading-relaxed [overflow-wrap:anywhere]">{r.text}</p>}
-            </li>
-          ))
-          : shown.slice(0, limit).map((l) => (
-            <LeadCard
-              key={l.id} lead={l} statusLabel={q ? TABS[tabOf(l)].label : ''} translated={translated}
-              href={hrefOf(l.id)} onOpen={() => openChat(l.id)}
-            />
-          ))}
-      </ul>
-      {!showReviews && shown.length > limit && (
-        <button onClick={() => setLimit(limit + PAGE)} className="btn btn-md btn-outline-dark mt-3 w-full">Показать ещё</button>
-      )}
-      {(showReviews ? !data.reviews.length : !shown.length) && <p className="py-10 text-center text-neutral-600">Здесь пусто</p>}
-      {data.lastEventAt && connection}
-      {authorized && <Import onImport={importLead} />}
-      {authorized && <Account env={env} authorized result={result} />}
-    </div>
+      <Sheet open={connecting} title="Thumbtack" onClose={() => setConnecting(false)}>
+        {setUp && setup}
+        {authorized && <Import onImport={importLead} />}
+        {!setUp && !authorized && <p className="py-4 text-sm">Подключение Thumbtack сейчас показано над списком чатов.</p>}
+      </Sheet>
+
       {notice && (
-        <div role="alert" className="fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-xl items-center gap-3 rounded-xl bg-primary-800 p-4 text-sm text-white">
+        <div role="alert" className="fixed inset-x-4 top-4 z-50 mx-auto flex max-w-xl items-center gap-3 rounded-2xl bg-primary-900 p-4 text-sm text-white shadow-lg">
           <p className="flex-1">{notice}</p>
           <button onClick={() => setNotice('')} className="min-h-11 px-2 font-semibold underline underline-offset-4">Закрыть</button>
         </div>
       )}
-    </>
+    </div>
   );
 }

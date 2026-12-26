@@ -1,10 +1,13 @@
 'use client';
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { formatPhone, normalizePhone } from '@/lib/admin/contacts';
 import { autoEntryText, isAutoSent, needsReply, untranslated, type Attachment, type Lead, type LeadStatus } from '@/lib/admin/leads';
 import { PROFILES, profileName, profileOf, rulesFor, type ProfileId } from '@/lib/admin/rules';
-import { clock, day, when } from './format';
+import Icon from '../Icon';
+import Sheet from '../Sheet';
+import Avatar from './Avatar';
+import { clock, dayLabel, when } from './format';
 import Mic from './Mic';
 import { setTranslation, useTranslation } from './translation';
 
@@ -16,24 +19,32 @@ const ACTIONS: Record<LeadStatus, { label: string; to: LeadStatus }[]> = {
   archived: [{ label: 'Вернуть в работу', to: 'open' }],
 };
 
-const QUIET = 'min-h-11 rounded-lg px-3 text-sm font-medium text-primary-700 hover:bg-neutral-100 disabled:opacity-50';
-const PILL = 'min-h-11 rounded-full border px-4 text-sm font-semibold';
+const ROUND = 'flex size-11 shrink-0 items-center justify-center rounded-full';
+const CHIP = 'inline-flex min-h-11 items-center gap-1.5 rounded-full bg-primary-100 px-4 text-sm font-semibold text-primary-700 disabled:opacity-50';
+const ITEM = 'flex min-h-12 w-full items-center justify-between gap-3 text-left font-medium disabled:opacity-50';
+const OURS = 'self-end rounded-br-md bg-primary-700 text-white';
+const THEIRS = 'self-start rounded-bl-md bg-white';
+const BUBBLE = 'max-w-[85%] rounded-[20px] px-3.5 py-2 lg:max-w-[70%]';
+const SERVICE = 'mx-auto max-w-[90%] rounded-2xl bg-white/85 px-3.5 py-1.5 text-center text-[13px] text-neutral-600';
 
 export type LeadChange = { status?: LeadStatus; lostBy?: Lead['lostBy']; answered?: true; resend?: true; rules?: ProfileId; stopAuto?: true };
 
-function Files({ list }: { list: Attachment[] }) {
+function Files({ list, light = false }: { list: Attachment[]; light?: boolean }) {
   return list.map((a, i) => (
-    <a key={i} href={a.url} target="_blank" rel="noopener noreferrer" className="mr-3 inline-block text-sm text-primary-700 underline underline-offset-4">
-      {a.name}
+    <a
+      key={i} href={a.url} target="_blank" rel="noopener noreferrer"
+      className={`my-1 flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-medium ${light ? 'bg-white/15' : 'bg-primary-100 text-primary-700'}`}
+    >
+      <Icon name="photo" size={20} /><span className="min-w-0 [overflow-wrap:anywhere]">{a.name}</span>
     </a>
   ));
 }
 
-function Text({ text, ru }: { text: string; ru?: string }) {
+function Text({ text, ru, light = false }: { text: string; ru?: string; light?: boolean }) {
   return (
     <>
       <p lang="en" className="whitespace-pre-line">{text}</p>
-      {ru && ru !== text && <p className="mt-1.5 whitespace-pre-line border-t border-neutral-300 pt-1.5 text-neutral-600">{ru}</p>}
+      {ru && ru !== text && <p className={`mt-1.5 whitespace-pre-line border-t pt-1.5 ${light ? 'border-white/25 text-primary-100' : 'border-neutral-200 text-neutral-600'}`}>{ru}</p>}
     </>
   );
 }
@@ -58,8 +69,8 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
     ready: Record<ProfileId, boolean>;
   };
 }) {
-  const [confirming, setConfirming] = useState(false);
-  const [refusing, setRefusing] = useState(false);
+  const [sheet, setSheet] = useState<'' | 'menu' | 'delete' | 'refuse'>('');
+  const [wishing, setWishing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [thinking, setThinking] = useState(false);
@@ -67,8 +78,11 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
   const [untranslatable, setUntranslatable] = useState('');
   const translating = useRef(false);
   const opened = useRef(false);
-  const end = useRef<HTMLDivElement>(null);
-  const touched = useRef(false);
+  const screen = useRef<HTMLDivElement>(null);
+  const feed = useRef<HTMLDivElement>(null);
+  /** The owner is at the newest message, so stay there. */
+  const atEnd = useRef(true);
+  const lastTop = useRef(0);
   const translate = useTranslation() && Boolean(onTranslate);
   const profile = rulesFor(l);
   const left = untranslated(l);
@@ -93,6 +107,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
     try {
       await api.onSuggest(l.id, request, api.draft);
       setWish('');
+      setWishing(false);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -111,19 +126,35 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
     await run(async () => suggestFirst(await api.onLoad(l.id)));
   }
 
-  // History, translations and the draft come in one by one and push the page down.
-  // Stay at the newest message until the owner does something. A new request is read from the top.
-  useLayoutEffect(() => {
-    if (touched.current) return;
-    if (l.messages.length) end.current?.scrollIntoView({ block: 'end', behavior: 'instant' });
-    else window.scrollTo({ top: 0, behavior: 'instant' });
-  });
-
+  // History, translations and a growing reply field all move the messages.
+  // A request without messages is read from the top.
+  const hasMessages = l.messages.length > 0;
+  const stay = useCallback(() => {
+    const box = feed.current;
+    if (box && hasMessages && atEnd.current) box.scrollTop = box.scrollHeight;
+  }, [hasMessages]);
+  useLayoutEffect(stay);
   useEffect(() => {
-    const touch = () => { touched.current = true; };
-    const events = ['wheel', 'touchmove', 'pointerdown', 'keydown'];
-    events.forEach((e) => window.addEventListener(e, touch, { passive: true }));
-    return () => events.forEach((e) => window.removeEventListener(e, touch));
+    const box = feed.current;
+    if (!box?.firstElementChild) return;
+    const watch = new ResizeObserver(stay);
+    watch.observe(box);
+    watch.observe(box.firstElementChild);
+    return () => watch.disconnect();
+  }, [stay]);
+
+  // An iPhone's keyboard covers the page instead of shrinking it.
+  useEffect(() => {
+    const view = window.visualViewport;
+    if (!view) return;
+    const fit = () => {
+      if (view.scale > 1.01) return; // Zoomed in by hand.
+      screen.current?.style.setProperty('--chat-h', `${view.height}px`);
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    };
+    fit();
+    view.addEventListener('resize', fit);
+    return () => view.removeEventListener('resize', fit);
   }, []);
 
   useEffect(() => {
@@ -142,191 +173,227 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
   }, [translate, onTranslate, left, untranslatable, l.id]);
 
   const digits = normalizePhone(l.phone);
+  const phone = digits.length === 10 ? formatPhone(digits) : l.phone;
+  const call = `tel:${digits.length === 10 ? `+1${digits}` : l.phone}`;
   const own = profileOf(l);
   const choose = api?.onSuggest && (!profile || l.rules);
 
+  function scrolled(box: HTMLElement) {
+    if (box.scrollHeight - box.scrollTop - box.clientHeight < 60) atEnd.current = true;
+    // Only a move up is the owner's. New content also leaves a gap below for a moment.
+    else if (box.scrollTop < lastTop.current) atEnd.current = false;
+    lastTop.current = box.scrollTop;
+  }
+
+  const close = () => setSheet('');
+  const change = (fields: LeadChange) => run(async () => { await onUpdate(l.id, fields); close(); });
+  const thumbtack = `https://www.thumbtack.com/pro-inbox/messages/${encodeURIComponent(l.id)}`;
+  const aiReady = Boolean(api?.onSuggest && profile && api.ready[profile]);
+
   return (
-    <div className="mx-auto max-w-2xl px-4 py-4">
-      <div className="flex items-start gap-2">
-        <button onClick={onBack} aria-label="Назад к списку" className="-ml-2 flex size-11 shrink-0 items-center justify-center rounded-lg text-2xl text-primary-700 hover:bg-neutral-100">←</button>
-        <div className="min-w-0 flex-1 pt-1.5 [overflow-wrap:anywhere]">
-          <h1 className="font-heading text-xl font-bold">{l.name}</h1>
-          <p className="text-sm text-neutral-600">{[own && profileName(own), statusLabel, l.category].filter(Boolean).join(' · ')}</p>
-          {l.address && <p className="text-sm text-neutral-600">{l.address}</p>}
-          {l.times.map((t) => (
-            <p key={t.start} className="text-sm font-semibold text-primary-800">{when(t.start)}{t.end && `–${clock(t.end)}`}</p>
-          ))}
+    <div ref={screen} className="chat-in fixed inset-x-0 top-0 z-40 flex h-[var(--chat-h,100dvh)] min-w-0 flex-col lg:static lg:z-auto lg:h-full lg:flex-1">
+      <header className="flex shrink-0 items-center gap-1 border-b border-neutral-200 bg-white px-1.5 py-1.5 lg:px-4">
+        <button onClick={onBack} aria-label="Назад к списку" className={`${ROUND} text-primary-700 hover:bg-neutral-100 lg:hidden`}><Icon name="back" size={26} /></button>
+        <Avatar id={l.id} name={l.name} small />
+        <div className="min-w-0 flex-1 pl-2">
+          <h1 className="truncate font-heading text-[17px] font-bold leading-snug">{l.name}</h1>
+          <p className="truncate text-[13px] text-neutral-600">{[statusLabel, l.category, own && profileName(own)].filter(Boolean).join(' · ')}</p>
         </div>
-      </div>
-
-      <div className="mt-3 flex flex-wrap gap-2">
-        <a href={`https://www.thumbtack.com/pro-inbox/messages/${encodeURIComponent(l.id)}`} target="_blank" rel="noopener noreferrer" className="btn btn-sm btn-outline-dark min-h-11">Открыть Thumbtack</a>
-        {l.phone && <a href={`tel:${digits.length === 10 ? `+1${digits}` : l.phone}`} className="btn btn-sm btn-outline-dark min-h-11">{digits.length === 10 ? formatPhone(digits) : l.phone}</a>}
-        {onTranslate && (
-          <button
-            aria-pressed={translate} onClick={() => { setUntranslatable(''); setTranslation(!translate); }}
-            className={`${PILL} ${translate ? 'border-primary-800 bg-primary-100 text-primary-800' : 'border-neutral-300 bg-white text-neutral-600'}`}
-          >
-            {translate ? 'Перевод включён' : 'Перевод выключен'}
-          </button>
+        {l.phone && (
+          <a href={call} aria-label={`Позвонить: ${phone}`} className={`${ROUND} text-primary-700 hover:bg-neutral-100`}><Icon name="phone" /></a>
         )}
-      </div>
+        <button onClick={() => setSheet('menu')} aria-label="Действия с заявкой" className={`${ROUND} text-primary-700 hover:bg-neutral-100`}><Icon name="more" /></button>
+      </header>
+      {(l.address || l.times.length > 0) && (
+        <div className="shrink-0 border-b border-neutral-200 bg-white px-4 py-2 text-[13px]">
+          {l.times.map((t) => (
+            <p key={t.start} className="flex items-center gap-1.5 font-semibold text-primary-800"><Icon name="clock" size={15} />{when(t.start)}{t.end && `–${clock(t.end)}`}</p>
+          ))}
+          {l.address && <p className="flex items-center gap-1.5 text-neutral-600"><Icon name="pin" size={15} /><span className="min-w-0 truncate">{l.address}</span></p>}
+        </div>
+      )}
 
-      <div className="mt-4 flex flex-col gap-3 text-[15px] leading-relaxed [overflow-wrap:anywhere]">
-        {(l.description || l.details.length > 0 || l.attachments.length > 0 || l.estimate || l.leadPrice) && (
-          <details open={!l.messages.length} className="card px-4 py-1">
-            <summary className="flex min-h-11 cursor-pointer items-center font-semibold">Заявка</summary>
-            <div className="flex flex-col gap-3 pb-3">
-              {l.description && <div><Text text={l.description} ru={translate ? l.descriptionRu : undefined} /></div>}
-              {l.details.length > 0 && (
-                <dl className="text-sm">
-                  {l.details.map((d, i) => (
-                    <div key={i} className="mb-1.5">
-                      <dt className="text-neutral-600">{d.question}</dt>
-                      <dd className="font-medium">{d.answer}</dd>
-                    </div>
-                  ))}
-                </dl>
-              )}
-              {l.attachments.length > 0 && <div><Files list={l.attachments} /></div>}
+      <div
+        ref={feed} tabIndex={0} role="region" aria-label="Переписка"
+        onScroll={(e) => scrolled(e.currentTarget)}
+        className="chat-wall min-h-0 flex-1 overflow-y-auto overscroll-contain"
+      >
+        <div className="mx-auto flex max-w-3xl flex-col gap-2 px-3 py-4 text-[15px] leading-normal [overflow-wrap:anywhere]">
+          {(l.description || l.details.length > 0 || l.attachments.length > 0 || l.estimate || l.leadPrice) && (
+            <>
+              <p className={SERVICE}>Заявка, {dayLabel(l.createdAt).toLowerCase()}</p>
+              <div className={`${BUBBLE} ${THEIRS}`}>
+                {l.description && <Text text={l.description} ru={translate ? l.descriptionRu : undefined} />}
+                <Files list={l.attachments} />
+                {l.details.length > 0 && (
+                  <details open={!hasMessages}>
+                    <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-primary-700">Ответы на вопросы: {l.details.length}</summary>
+                    <dl className="pb-1 text-sm">
+                      {l.details.map((d, i) => (
+                        <div key={i} className="mb-1.5">
+                          <dt className="text-neutral-600">{d.question}</dt>
+                          <dd className="font-medium">{d.answer}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </details>
+                )}
+                <p className="mt-0.5 text-right text-xs text-neutral-600">{clock(l.createdAt)}</p>
+              </div>
               {(l.estimate || l.leadPrice) && (
-                <p className="text-sm text-neutral-600">
-                  {[l.estimate && `Оценка: ${l.estimate}`, l.leadPrice && `Цена лида: ${l.leadPrice}`].filter(Boolean).join(' · ')}
-                </p>
+                <p className={SERVICE}>{[l.estimate && `Оценка: ${l.estimate}`, l.leadPrice && `Цена лида: ${l.leadPrice}`].filter(Boolean).join(' · ')}</p>
               )}
-            </div>
-          </details>
-        )}
-        {l.trial && (
-          <section aria-label="Пробный ответ" className="rounded-xl border border-dashed border-primary-800 px-3 py-2">
-            <p className="text-sm font-semibold">{l.trial.reply ? 'Пробный режим: ИИ ответил бы так' : 'Пробный режим: ИИ промолчал бы'}</p>
-            {l.trial.reply ? <div className="mt-1"><Text text={l.trial.reply} ru={translate ? l.trial.russian : undefined} /></div> : <p className="mt-1">{l.trial.silent}</p>}
-            <p className="mt-1 text-xs text-neutral-600">{when(l.trial.at)} · Клиенту не отправлено</p>
-          </section>
-        )}
-        {l.messages.length > 0 && (
-          <ol aria-label="Переписка" className="flex flex-col gap-2">
-            {l.messages.map((m, i) => {
-              const date = day(m.sentAt);
-              return (
-                <Fragment key={m.id}>
-                  {(i === 0 || day(l.messages[i - 1].sentAt) !== date) && <li className="mt-2 text-center text-xs text-neutral-600">{date}</li>}
-                  <li className={`max-w-[88%] rounded-xl px-3 py-2 ${m.from === 'business' ? 'self-end bg-primary-100' : 'self-start bg-neutral-100'}`}>
-                    {m.text && <Text text={m.text} ru={translate ? m.ru : undefined} />}
-                    <Files list={m.attachments} />
-                    <p className="mt-1 text-xs text-neutral-600">{m.from === 'customer' ? '' : isAutoSent(l, m) ? 'ИИ · ' : 'Вы · '}{clock(m.sentAt)}</p>
-                  </li>
-                </Fragment>
-              );
-            })}
-          </ol>
-        )}
-        {l.auto && (
-          <section aria-label="Автоответы" className="rounded-xl border border-primary-800 px-3 py-2 text-sm">
-            <p>
+            </>
+          )}
+          {l.trial && (l.trial.reply ? (
+            <section aria-label="Пробный ответ" className={`${BUBBLE} self-end rounded-br-md border-2 border-dashed border-primary-600 bg-white`}>
+              <p className="text-[13px] font-semibold text-primary-700">ИИ ответил бы так</p>
+              <Text text={l.trial.reply} ru={translate ? l.trial.russian : undefined} />
+              <p className="mt-0.5 text-right text-xs text-neutral-600">Не отправлено · {clock(l.trial.at)}</p>
+            </section>
+          ) : <p className={SERVICE}>Пробный режим: ИИ промолчал бы. {l.trial.silent}</p>)}
+          {hasMessages && (
+            <ol className="flex flex-col">
+              {l.messages.map((m, i) => {
+                const date = dayLabel(m.sentAt);
+                const prev = l.messages[i - 1];
+                const newDay = !prev || dayLabel(prev.sentAt) !== date;
+                const ours = m.from === 'business';
+                return (
+                  <Fragment key={m.id}>
+                    {newDay && <li className={`${SERVICE} mb-2 ${prev ? 'mt-4' : ''}`}>{date}</li>}
+                    <li className={`${BUBBLE} ${ours ? OURS : THEIRS} ${newDay ? '' : prev.from === m.from ? 'mt-1' : 'mt-3'}`}>
+                      <span className="sr-only">{ours ? 'Вы: ' : 'Клиент: '}</span>
+                      {m.text && <Text text={m.text} ru={translate ? m.ru : undefined} light={ours} />}
+                      <Files list={m.attachments} light={ours} />
+                      <p className={`mt-0.5 flex items-center justify-end gap-1 text-xs ${ours ? 'text-primary-200' : 'text-neutral-600'}`}>
+                        {isAutoSent(l, m) && <><Icon name="spark" size={12} />ИИ ·</>} {clock(m.sentAt)}
+                      </p>
+                    </li>
+                  </Fragment>
+                );
+              })}
+            </ol>
+          )}
+          {l.auto && (
+            <section aria-label="Автоответы" className={SERVICE}>
               {l.auto.stopped ? autoEntryText(l.auto.log.at(-1)!)
                 : l.auto.replyAt ? 'ИИ готовит ответ.'
                   : l.auto.followUpAt ? `ИИ ждёт клиента. Напоминание ${when(l.auto.followUpAt)}.` : 'ИИ ждёт клиента.'}
-            </p>
-            {!l.auto.stopped && <button disabled={busy} onClick={() => run(() => onUpdate(l.id, { stopAuto: true }))} className={`${QUIET} -ml-3`}>Остановить ИИ в этом чате</button>}
-          </section>
-        )}
+              {!l.auto.stopped && <button disabled={busy} onClick={() => run(() => onUpdate(l.id, { stopAuto: true }))} className="block min-h-11 w-full font-semibold text-primary-700 disabled:opacity-50">Остановить ИИ в этом чате</button>}
+            </section>
+          )}
+          {translate && left > 0 && !untranslatable && <p role="status" className={SERVICE}>Перевожу…</p>}
+          {translate && untranslatable && (
+            <div role="alert" className={SERVICE}>
+              Перевод не получился. {untranslatable}
+              <button onClick={() => setUntranslatable('')} className="block min-h-11 w-full font-semibold text-primary-700">Повторить</button>
+            </div>
+          )}
+          {api && l.unsent && (
+            <div className={SERVICE}>
+              Статус не дошёл до Thumbtack.
+              <button disabled={busy} onClick={() => run(() => onUpdate(l.id, { resend: true }))} className="block min-h-11 w-full font-semibold text-primary-700 disabled:opacity-50">Отправить ещё раз</button>
+            </div>
+          )}
+        </div>
       </div>
-      {translate && left > 0 && !untranslatable && <p role="status" className="mt-2 text-sm text-neutral-600">Перевожу…</p>}
-      {translate && untranslatable && (
-        <p role="alert" className="mt-2 text-sm text-error">
-          Перевод не получился. {untranslatable}
-          <button onClick={() => setUntranslatable('')} className={QUIET}>Повторить</button>
-        </p>
-      )}
 
-      {api && (
-        <form onSubmit={(e) => { e.preventDefault(); run(() => api.onSend(l.id, api.draft)); }} className="mt-4 border-t border-neutral-200 pt-4">
-          {choose && (
-            <div className="mb-3 rounded-xl bg-primary-100 p-3">
-              <p className="text-sm font-semibold">По чьим правилам отвечать?</p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {PROFILES.map((p) => (
-                  <button
-                    key={p.id} type="button" disabled={busy || thinking} aria-pressed={profile === p.id}
-                    onClick={() => run(async () => suggestFirst(await onUpdate(l.id, { rules: p.id })))}
-                    className={`${PILL} ${profile === p.id ? 'border-primary-800 bg-primary-800 text-white' : 'border-neutral-300 bg-white text-neutral-600'}`}
-                  >
-                    {p.name}
+      <div className="shrink-0 border-t border-neutral-200 bg-white pb-[env(safe-area-inset-bottom)]">
+        <div className="mx-auto max-w-3xl px-2 py-2">
+          {error && !sheet && <p role="alert" className="px-2 pb-2 text-sm text-error">{error}</p>}
+          {api ? (
+            <form onSubmit={(e) => { e.preventDefault(); atEnd.current = true; run(() => api.onSend(l.id, api.draft)); }}>
+              {choose && (
+                <div className="flex flex-wrap items-center gap-2 px-2 pb-2">
+                  <p className="text-sm font-semibold">По чьим правилам отвечать?</p>
+                  {PROFILES.map((p) => (
+                    <button
+                      key={p.id} type="button" disabled={busy || thinking} aria-pressed={profile === p.id}
+                      onClick={() => run(async () => suggestFirst(await onUpdate(l.id, { rules: p.id })))}
+                      className={profile === p.id ? `${CHIP} bg-primary-800 text-white` : CHIP}
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {api.onSuggest && profile && !api.ready[profile] && (
+                <p className="px-2 pb-2 text-sm text-neutral-600">
+                  Чтобы ИИ писал ответы для {profileName(profile)}, <a href={`/admin/settings?business=${profile}`} className="text-primary-700 underline underline-offset-4">заполните настройки</a>.
+                </p>
+              )}
+              {api.suggested && api.suggested.reply === api.draft && (
+                <p className="mx-1 mb-2 max-h-28 overflow-y-auto border-l-3 border-primary-600 pl-3 text-sm text-neutral-600"><b className="block text-[13px] text-primary-700">По-русски</b>{api.suggested.russian}</p>
+              )}
+              {aiReady && (wishing ? (
+                <div className="mb-2 flex items-center gap-1.5">
+                  <button type="button" onClick={() => setWishing(false)} aria-label="Закрыть подсказку для ИИ" className={`${ROUND} text-neutral-600`}><Icon name="close" size={20} /></button>
+                  <input
+                    autoFocus aria-label="Что ответить, по-русски" value={wish} onChange={(e) => setWish(e.target.value)} maxLength={1000} disabled={thinking}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); suggest(wish); } }}
+                    placeholder="Ответ по-русски"
+                    className="min-h-11 min-w-0 flex-1 rounded-full bg-primary-100 px-4 text-base placeholder:text-neutral-600"
+                  />
+                  <Mic disabled={thinking} onError={setError} onText={(text) => setWish((w) => `${w} ${text}`.trim().slice(0, 1000))} />
+                  <button type="button" disabled={thinking} onClick={() => suggest(wish)} aria-label="Составить ответ" className={`${ROUND} bg-primary-100 text-primary-700 disabled:opacity-50`}>
+                    <span className={thinking ? 'animate-pulse' : ''}><Icon name="spark" /></span>
                   </button>
-                ))}
-              </div>
-            </div>
-          )}
-          {api.onSuggest && profile && !api.ready[profile] && (
-            <p className="mb-3 text-sm text-neutral-600">
-              Чтобы ИИ писал ответы для {profileName(profile)}, <a href={`/admin/settings?business=${profile}`} className="text-primary-700 underline underline-offset-4">заполните настройки</a>.
-            </p>
-          )}
-          {api.onSuggest && profile && api.ready[profile] && (
-            <div className="mb-3">
-              <label htmlFor="wish" className="text-sm font-semibold">Что ответить, по-русски</label>
-              <div className="mt-1 flex gap-2">
-                <input
-                  id="wish" value={wish} onChange={(e) => setWish(e.target.value)} maxLength={1000}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); suggest(wish); } }}
-                  placeholder="Например: могу завтра в 10"
-                  className="min-h-11 min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-3 text-base"
+                </div>
+              ) : (
+                <button type="button" disabled={thinking} onClick={() => setWishing(true)} className={`${CHIP} mb-2`}>
+                  <Icon name="spark" size={16} />{thinking ? 'ИИ пишет…' : api.draft.trim() ? 'Изменить ответ с ИИ' : 'Написать по-русски'}
+                </button>
+              ))}
+              <div className="flex items-end gap-1.5">
+                <textarea
+                  aria-label="Ответ клиенту" placeholder="Сообщение клиенту" value={api.draft} onChange={(e) => api.onDraft(e.target.value)} rows={1} maxLength={16_000}
+                  className="field-sizing-content max-h-40 min-h-11 min-w-0 flex-1 resize-none rounded-[22px] bg-neutral-100 px-4 py-2.5 text-base leading-6 placeholder:text-neutral-600"
                 />
-                <Mic disabled={thinking} onError={setError} onText={(text) => setWish((w) => `${w} ${text}`.trim().slice(0, 1000))} />
+                <button disabled={busy || !api.draft.trim()} aria-label="Отправить в Thumbtack" className={`${ROUND} bg-primary-700 text-white transition-transform active:scale-90 disabled:bg-neutral-200 disabled:text-neutral-600`}><Icon name="send" /></button>
               </div>
-              <button type="button" disabled={thinking} onClick={() => suggest(wish)} className={`${QUIET} -ml-3`}>
-                {thinking ? 'ИИ пишет…' : api.draft.trim() ? 'Переписать ответ' : 'Составить ответ'}
-              </button>
-            </div>
+            </form>
+          ) : (
+            <a href={thumbtack} target="_blank" rel="noopener noreferrer" className={`${CHIP} w-full justify-center`}>Ответить в Thumbtack</a>
           )}
-          <label htmlFor="reply" className="text-sm font-semibold">Ответ клиенту</label>
-          <textarea
-            id="reply" value={api.draft} onChange={(e) => api.onDraft(e.target.value)} rows={3} maxLength={16_000}
-            className="field-sizing-content mt-1 min-h-24 w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-base"
-          />
-          {api.suggested && api.suggested.reply === api.draft && (
-            <p className="text-sm text-neutral-600">По-русски: {api.suggested.russian}</p>
-          )}
-          <button disabled={busy || !api.draft.trim()} className="btn btn-md btn-secondary mt-2 w-full disabled:opacity-50">
-            {busy ? 'Подождите…' : 'Отправить в Thumbtack'}
-          </button>
-        </form>
-      )}
-      {error && <p role="alert" className="mt-2 text-sm text-error">{error}</p>}
+        </div>
+      </div>
 
-      {confirming ? (
-        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-primary-100 p-3">
-          <span className="text-sm font-semibold">Удалить лид и переписку навсегда?</span>
-          <button disabled={busy} onClick={() => run(() => onDelete(l.id))} className="btn btn-sm btn-secondary">Удалить</button>
-          <button onClick={() => setConfirming(false)} className="btn btn-sm">Отмена</button>
-        </div>
-      ) : refusing ? (
-        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-primary-100 p-3">
-          <span className="w-full text-sm"><b>Кто отказался?</b> Отметка может быть видна клиенту в Thumbtack.</span>
-          {(['customer', 'pro'] as const).map((lostBy) => (
-            <button key={lostBy} disabled={busy} onClick={() => run(async () => { await onUpdate(l.id, { status: 'lost', lostBy }); setRefusing(false); })} className="btn btn-sm btn-secondary">
-              {lostBy === 'pro' ? 'Я' : 'Клиент'}
-            </button>
-          ))}
-          <button onClick={() => setRefusing(false)} className="btn btn-sm">Отмена</button>
-        </div>
-      ) : (
-        <div className="-mx-3 mt-2 flex flex-wrap gap-1">
-          {needsReply(l) && <button disabled={busy} onClick={() => run(() => onUpdate(l.id, { answered: true }))} className={QUIET}>Я ответил</button>}
-          {ACTIONS[l.status].map((a) => (
-            <button key={a.to} disabled={busy} onClick={() => (api && a.to === 'lost' ? setRefusing(true) : run(() => onUpdate(l.id, { status: a.to })))} className={QUIET}>{a.label}</button>
-          ))}
-          <button onClick={() => setConfirming(true)} className={QUIET}>Удалить</button>
-        </div>
-      )}
-      {api && l.unsent && (
-        <p className="mt-2 text-sm text-neutral-600">
-          Статус не дошёл до Thumbtack.
-          <button disabled={busy} onClick={() => run(() => onUpdate(l.id, { resend: true }))} className={QUIET}>Отправить ещё раз</button>
-        </p>
-      )}
-      <div ref={end} />
+      <Sheet open={sheet !== ''} title={sheet === 'delete' ? 'Удалить чат?' : sheet === 'refuse' ? 'Кто отказался?' : l.name} onClose={close}>
+        {sheet === 'delete' ? (
+          <>
+            <p className="text-sm">Заявка и переписка удалятся из админки навсегда.</p>
+            <button disabled={busy} onClick={() => run(() => onDelete(l.id))} className="btn btn-md mt-4 w-full bg-error text-white disabled:opacity-50">Удалить</button>
+          </>
+        ) : sheet === 'refuse' ? (
+          <>
+            <p className="text-sm">Отметка может быть видна клиенту в Thumbtack.</p>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              {(['customer', 'pro'] as const).map((lostBy) => (
+                <button key={lostBy} disabled={busy} onClick={() => change({ status: 'lost', lostBy })} className="btn btn-md btn-secondary disabled:opacity-50">{lostBy === 'pro' ? 'Я' : 'Клиент'}</button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <div className="divide-y divide-neutral-200">
+            {l.phone && <a href={call} className={ITEM}>{phone}<Icon name="phone" size={18} /></a>}
+            {l.address && <p className="py-3 text-neutral-600">{l.address}</p>}
+            {needsReply(l) && <button disabled={busy} onClick={() => change({ answered: true })} className={ITEM}>Я ответил</button>}
+            {ACTIONS[l.status].map((a) => (
+              <button key={a.to} disabled={busy} onClick={() => (api && a.to === 'lost' ? setSheet('refuse') : change({ status: a.to }))} className={ITEM}>{a.label}</button>
+            ))}
+            {onTranslate && (
+              <button role="switch" aria-checked={translate} onClick={() => { setUntranslatable(''); setTranslation(!translate); }} className={ITEM}>
+                Перевод на русский
+                <span aria-hidden="true" className={`flex h-7 w-12 items-center rounded-full p-0.5 transition-colors ${translate ? 'justify-end bg-primary-700' : 'bg-neutral-400'}`}><span className="size-6 rounded-full bg-white" /></span>
+              </button>
+            )}
+            <a href={thumbtack} target="_blank" rel="noopener noreferrer" className={ITEM}>Открыть в Thumbtack<Icon name="link" size={18} /></a>
+            <button onClick={() => setSheet('delete')} className={`${ITEM} text-error`}>Удалить</button>
+          </div>
+        )}
+        {error && <p role="alert" className="mt-2 text-sm text-error">{error}</p>}
+      </Sheet>
     </div>
   );
 }

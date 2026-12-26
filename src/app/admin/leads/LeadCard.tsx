@@ -1,44 +1,58 @@
-import { autoEntryText, lastActivity, type Lead } from '@/lib/admin/leads';
+import { isAutoSent, lastActivity, needsReply, type Lead } from '@/lib/admin/leads';
 import { profileName, profileOf } from '@/lib/admin/rules';
-import { clock, when } from './format';
+import Icon from '../Icon';
+import Avatar from './Avatar';
+import { clock, short, when } from './format';
 
-/** A lead in the list. Opens the chat. */
-export default function LeadCard({ lead: l, statusLabel, translated, href, onOpen }: {
+/** A chat in the list. */
+export default function LeadCard({ lead: l, statusLabel, translated, selected, showBusiness, href, onOpen }: {
   lead: Lead;
   statusLabel: string;
   translated: boolean;
+  selected: boolean;
+  showBusiness: boolean;
   href: string;
   onOpen: () => void;
 }) {
   const last = l.messages.at(-1);
-  const text = last ? (translated && last.ru) || last.text || 'Вложение' : (translated && l.descriptionRu) || l.description;
+  const text = last ? (translated && last.ru) || last.text || 'Вложение' : (translated && l.descriptionRu) || l.description || 'Новая заявка';
   const profile = profileOf(l);
   const time = l.times[0];
+  const waiting = needsReply(l);
 
   return (
     <li>
       <a
         href={href}
+        aria-current={selected ? 'true' : undefined}
         onClick={(e) => {
           if (e.metaKey || e.ctrlKey || e.shiftKey) return; // A new tab works as usual.
           e.preventDefault();
           onOpen();
         }}
-        className="card block p-4 hover:border-neutral-300"
+        className={`flex gap-3 rounded-2xl px-3 py-2.5 ${selected ? 'bg-primary-100' : 'hover:bg-neutral-100 active:bg-neutral-100'}`}
       >
-        <span className="flex items-start justify-between gap-3">
-          <span className="min-w-0 font-heading text-lg font-bold [overflow-wrap:anywhere]">{l.name}</span>
-          {profile && <span className="mt-1 shrink-0 rounded-full bg-neutral-100 px-2.5 py-0.5 text-xs text-neutral-600">{profileName(profile)}</span>}
-        </span>
-        <span className="block text-sm text-neutral-600">{[statusLabel, l.category, when(lastActivity(l))].filter(Boolean).join(' · ')}</span>
-        {l.trial && <span className="block text-sm text-primary-700">{l.trial.reply ? 'Есть пробный ответ ИИ' : 'Пробный режим: ИИ промолчал бы'}</span>}
-        {l.auto && l.auto.log.length > 0 && <span className="block text-sm text-primary-700">{autoEntryText(l.auto.log.at(-1)!)}</span>}
-        {time && <span className="block text-sm font-semibold text-primary-800">{when(time.start)}{time.end && `–${clock(time.end)}`}</span>}
-        {text && (
-          <span className="mt-2 line-clamp-2 text-[15px] leading-relaxed [overflow-wrap:anywhere]">
-            {last?.from === 'business' && <span className="text-neutral-600">Вы: </span>}{text}
+        <Avatar id={l.id} name={l.name} />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline gap-2">
+            <span className={`min-w-0 flex-1 truncate text-base ${waiting ? 'font-bold' : 'font-semibold'}`}>{l.name}</span>
+            <span className={`shrink-0 text-xs ${waiting ? 'font-semibold text-accent-700' : 'text-neutral-600'}`}>{short(lastActivity(l))}</span>
           </span>
-        )}
+          <span className="block truncate text-[13px] text-neutral-600">
+            {[statusLabel, l.category, showBusiness && profile && profileName(profile)].filter(Boolean).join(' · ')}
+          </span>
+          <span className="flex items-center gap-2">
+            <span className={`min-w-0 flex-1 truncate text-[15px] ${waiting ? 'text-text-dark' : 'text-neutral-600'}`}>
+              {last?.from === 'business' && <span className="text-primary-700">{isAutoSent(l, last) ? 'ИИ: ' : 'Вы: '}</span>}{text}
+            </span>
+            {waiting && <span role="img" aria-label="Ждёт ответа" className="size-3 shrink-0 rounded-full bg-accent-500" />}
+          </span>
+          {time && (
+            <span className="mt-1 inline-flex items-center gap-1 text-[13px] font-semibold text-primary-800">
+              <Icon name="clock" size={14} />{when(time.start)}{time.end && `–${clock(time.end)}`}
+            </span>
+          )}
+        </span>
       </a>
     </li>
   );

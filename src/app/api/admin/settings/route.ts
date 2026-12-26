@@ -30,7 +30,7 @@ export async function PATCH(req: Request) {
     if (body.auto) {
       if (body.othersOff !== true) return bad('Сначала выключите автоответы в LeadWinner');
       if (!hasClaude()) return bad('На сервере нет ключа Claude API');
-      if (!(await isAuthorized('production'))) return bad('Сначала войдите в Thumbtack на странице «Лиды»');
+      if (!(await isAuthorized('production'))) return bad('Сначала войдите в Thumbtack на странице «Чаты»');
     }
     const saved = await setAuto(profile.id, body.auto);
     if (!body.auto) await stopAutoFor('production', (l) => profileOf(l) === profile.id, 'Вы выключили автоответы.');

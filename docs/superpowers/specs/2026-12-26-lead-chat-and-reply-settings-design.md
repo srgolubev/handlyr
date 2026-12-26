@@ -45,3 +45,11 @@ Off by default, switched on per business in the settings. Switching on requires 
 - State lives with the lead (`auto`), a timer in the single server process checks it every 15 seconds. Always Claude, not the ChatGPT plan.
 - Once stopped for a customer, it never starts again for them.
 - Trial mode uses the same decision, so it shows what would be sent.
+
+## Look: a messenger
+
+- `AdminShell` is the frame: sections at the bottom on a phone, on the left on a computer. The page itself doesn't scroll, its panes do.
+- On a phone the list and the chat are separate screens, on a computer they are side by side. The open chat stays in the address.
+- The request is the customer's first message. Service notes are small and centred. Rare actions live in a bottom sheet (`Sheet`).
+- Photos open in a new tab: the admin's security policy doesn't load pictures from other sites.
+- Phone number detection is off on the chats page, because Safari's links broke React's start.
