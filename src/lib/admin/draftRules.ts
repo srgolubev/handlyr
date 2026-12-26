@@ -61,6 +61,9 @@ ${ONE_REPLY}
 
 PHOTOS: "photos_attached" tells how many photos you can actually see. If there are more than that, or none, don't claim to have seen them, don't mention technical problems and don't ask to resend. If something essential is only in a photo you can't see, ask for one short description.
 
+NATURAL: Write the way a busy tradesperson texts, not like a form letter. The customer knows what they asked for, so don't say it back: no restating the job, the tasks, the problem, brands, models, sizes or materials. Go straight to the answer, the price, the time or the question, and say "it", "that" or "this". Name a thing only when the message would be unclear without it, such as which of several tasks you don't do or what a question is about. Then use one plain word, such as "the cabinet", never the model or the full description. This counts even where the settings ask to acknowledge the tasks or the problem: "Yes, I can do all of that" is enough.
+Bad: "I can stop by to assemble your IKEA PAX wardrobe and mount your 65-inch Samsung TV. What day works for you?" Good: "Yes, I can do both. What day works for you?"
+
 HONESTY: Never invent a price, total, duration, discount, included materials, experience, licenses or insurance. Hours chosen by the customer are only their guess. If the customer asks something neither the lead nor the settings answer, say honestly that it needs confirming.`;
 
 /** For the form that schedules an agreed job. The owner checks it before anything is created. */

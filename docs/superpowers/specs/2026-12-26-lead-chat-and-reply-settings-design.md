@@ -63,3 +63,7 @@ Asked for on 2026-12-26 with a screenshot of another app. They replace the singl
 - New ones come by themselves after each new customer message. Hiding them is remembered on the device; then they come only on a tap. They also can be asked for while waiting for the customer.
 - The owner's own words are never replaced: with an edited text in the field the cards don't open.
 - The same rules and checks as for a draft. Ideas aren't stored.
+
+## Natural replies
+
+The owner, 2026-12-26: replies that repeat the job, furniture models and the like look artificial. The fixed rules now tell the AI not to say the request back, for both businesses, in drafts, ideas and automatic replies, even where the settings ask to acknowledge every task.

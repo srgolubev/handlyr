@@ -110,6 +110,7 @@ test('an automatic reply offers a free time, read again right before sending', a
   assert.match(question.text, /"free_times": \[\s*\{\s*"id": "2026-12-26T15:00",\s*"label": "Saturday, December 26, 3:00 PM"/);
   assert.match(question.system, /TIME: "free_times" lists the only visit start times that are free/);
   assert.match(question.system, /only when the job is completely clear/);
+  assert.match(question.system, /NATURAL: [\s\S]*HONESTY:/);
   assert.doesNotMatch(question.system, /You can't see the owner's calendar/);
   assert.ok(question.schema.required.includes('offers') && question.schema.required.includes('job_clear'));
 });
@@ -202,7 +203,7 @@ test('with Jobber down replies work as before', async () => {
 });
 
 test('with the switch off automatic replies are what they were before offers', async () => {
-  // Of the question as commit 8dcd63a asked it. Meant to change only when the prompts without offers do.
+  // Of the question as commit 8dcd63a asked it, without the later rule against repeating the request. Meant to change only when the prompts without offers do.
   const BEFORE = { reply: '2e07f9c8c59c7a78', followup: 'cc8897b9ad7eb3d1' };
   switchOffers(false);
   const lead = savedLead();
@@ -215,7 +216,9 @@ test('with the switch off automatic replies are what they were before offers', a
       assert.deepEqual(sent, [reply]);
       assert.deepEqual(steps, ['messages', 'ai', 'messages', 'send']);
     }
-    asked[kind] = createHash('sha256').update(JSON.stringify(question)).digest('hex').slice(0, 16);
+    const system = question.system.replace(/NATURAL: [\s\S]*?(?=HONESTY:)/, '');
+    assert.notEqual(system, question.system);
+    asked[kind] = createHash('sha256').update(JSON.stringify({ ...question, system })).digest('hex').slice(0, 16);
   }
   assert.deepEqual(asked, BEFORE);
 });
@@ -370,7 +373,7 @@ test('a few replies to choose from, checked one by one', async () => {
   ]);
   assert.match(question.system, /Return "ideas": three complete messages/);
   assert.doesNotMatch(question.system, /Return two fields/);
-  assert.match(question.system, /HONESTY:/);
+  assert.match(question.system, /NATURAL: [\s\S]*HONESTY:/);
   assert.doesNotMatch(question.text, /already_seen/);
   await ideas(['Old reply']);
   assert.match(question.text, /<already_seen>\n\[\n "Old reply"\n\]\n<\/already_seen>/);
