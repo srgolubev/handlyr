@@ -111,7 +111,7 @@ The schema below came from unofficial documentation. Later tasks depend on this 
 
 Checked in GraphiQL on 2026-12-26, version `2026-11-26`, queries only.
 
-- `scheduledItems(first, after, filter: { occursWithin: { startAt, endAt }, includeUnassigned })` returns `Visit`, `Task`, `Event`, `Assessment`, `InvoiceReminder` and `QuoteReminder`. The two reminders are all-day notes about money, not time: leave them out.
+- `scheduledItems(first, after, filter: { occursWithin: { startAt, endAt }, includeUnassigned })` returns `Visit`, `Task`, `Event`, `Assessment`, `InvoiceReminder` and `QuoteReminder`. The two reminders are all-day notes about money, not time: leave them out. `occursWithin` also returns items that only overlap the range.
 - The other four have `property { address { street1 city province postalCode } }` (nullable except on `Visit`) and `isComplete`. Completed items come without asking.
 - `startAt` and `endAt` are UTC, and `allDay: Boolean!` sits next to them on the shared interface. An all-day item runs from New York midnight to 23:59:59 of the same New York day.
 - `user` without an id is the signed-in user.

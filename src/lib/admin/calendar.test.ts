@@ -70,14 +70,14 @@ const starts = (slots: Slot[] | null, date: string) => {
     .map((s) => new Date(s.start).toLocaleTimeString('en-GB', { timeZone: 'America/New_York' }).slice(0, 5));
 };
 
-test('reads every page, and skips items without a start or end', async () => {
+test('reads every page, and skips items without a start', async () => {
   const visit = item('Visit', '2026-12-29T16:00', '2026-12-29T18:00', { visitProperty: property('1 Example St') });
   jobberAnswer = ({ variables }) => (variables.after
     ? page([item('Task', '2026-12-30T10:00', '2026-12-30T11:00', { property: null })])
     : page([
         visit,
         { __typename: 'Task', startAt: null, endAt: null },
-        { ...visit, endAt: null },
+        { ...visit, startAt: null },
         item('Assessment', '2026-12-29T11:00', '2026-12-29T12:00', { property: property('2 Example St') }),
       ], 'next'));
   const busy = await readBusy(from, to);
@@ -106,9 +106,12 @@ test('a place needs a street or a ZIP code', async () => {
     place({ street1: '1 Example St', city: 'Testville', province: 'NY', postalCode: null }),
     place({ street1: null, city: 'Testville', province: 'NY', postalCode: '11201' }),
     place({ street1: '', city: 'Testville', province: 'NY', postalCode: '' }),
+    place({ street1: '1 Example St', city: null, province: 'NY', postalCode: null }),
+    place({ street1: '1 Example St', city: ' ', province: null, postalCode: ' 11201 ' }),
+    place({ street1: '   ', city: 'Testville', province: 'NY', postalCode: '11201' }),
   );
   // Without a street, the bare ZIP code: travel knows not to ask for a drive within one.
-  assert.deepEqual((await readBusy(from, to)).map((b) => b.place), ['1 Example St, Testville, NY', '11201', '']);
+  assert.deepEqual((await readBusy(from, to)).map((b) => b.place), ['1 Example St, Testville, NY', '11201', '', '', '1 Example St, 11201', '11201']);
 });
 
 test('reminders are left out, any other type is busy', async () => {
@@ -127,6 +130,21 @@ test('completed and unassigned items are busy', async () => {
     item('Event', '2026-12-29T12:00', '2026-12-29T13:00', { assignedUsers: { nodes: [] } }),
   );
   assert.equal((await readBusy(from, to)).length, 2);
+});
+
+test('an item without an end is busy for two hours, or for its day', async () => {
+  stopClock();
+  calendar(
+    { ...item('Visit', '2026-12-29T14:00', '2026-12-29T15:00'), endAt: null },
+    { ...item('Task', '2026-12-30T00:00', '2026-12-30T01:00', { allDay: true }), endAt: null },
+  );
+  const [timed, allDay] = await readBusy(from, to);
+  assert.equal(timed.end - timed.start, 2 * 3600_000);
+  assert.equal(allDay.allDay, true);
+  const slots = await freeTimes(lead('11201'));
+  assert.ok(!starts(slots, '2026-12-29').includes('14:00'));
+  assert.deepEqual(starts(slots, '2026-12-30'), []);
+  assert.equal(starts(slots, '2026-12-31')[0], '09:00');
 });
 
 test('an item that ends before it starts ends at its start', async () => {
@@ -182,7 +200,13 @@ test('not connected gives null without any request', async () => {
 test('a failure gives null and is logged without details', async () => {
   jobberAnswer = () => Response.json({ errors: [{ message: 'private detail' }] });
   assert.equal(await freeTimes(lead('5 Example St, Testville, NY 11201')), null);
-  assert.deepEqual(log.mock.calls.map((c) => c.arguments), [['Jobber API ReadCalendar: 200'], ['Jobber calendar: not read']]);
+  assert.deepEqual(log.mock.calls.map((c) => c.arguments), [['Jobber API ReadCalendar: 200'], ['Jobber calendar: not read', 'JobberError', 200]]);
+});
+
+test('an unexpected error is logged by its class only', async () => {
+  jobberAnswer = () => Response.json({ data: { scheduledItems: null } });
+  assert.equal(await freeTimes(lead('11201')), null);
+  assert.deepEqual(log.mock.calls.map((c) => c.arguments), [['Jobber calendar: not read', 'TypeError']]);
 });
 
 test('five pages are read, a sixth gives null', async () => {
@@ -222,6 +246,16 @@ test('the place of a lead is its street address, else its ZIP code', () => {
     ['11201', '11201', '11201'],
     ['Testville, NY', '', ''],
     ['', '', ''],
+    // A street with neither a city nor a ZIP code could be anywhere.
+    ['5 Example St, NY', '', ''],
+    ['5 Example St', '', ''],
+    ['5 Example St, Apt 2, NY', '', ''],
+    ['Apt 2, Testville, NY 11201', '11201', '11201'],
+    ['Unit 4B, NY 11201', '11201', '11201'],
+    ['#3, Testville, NY 11201', '11201', '11201'],
+    ['2nd Floor, Testville, NY 11201', '11201', '11201'],
+    ['Floor 2, Testville, NY', '', ''],
+    ['5 Unity Rd, Testville, NY 11201', '5 Unity Rd, Testville, NY 11201', '11201'],
   ];
   for (const [address, place, zip] of cases) assert.deepEqual(placeOf(lead(address)), { place, zip }, address);
 });
