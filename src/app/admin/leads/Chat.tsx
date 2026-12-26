@@ -230,7 +230,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
       <div
         ref={feed} tabIndex={0} role="region" aria-label="Переписка"
         onScroll={(e) => scrolled(e.currentTarget)}
-        className="chat-wall min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        className="chat-wall relative min-h-0 flex-1 overflow-y-auto overscroll-contain"
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-2 px-3 py-4 text-[15px] leading-normal [overflow-wrap:anywhere]">
           {(l.description || l.details.length > 0 || l.attachments.length > 0 || l.estimate || l.leadPrice) && (
@@ -404,7 +404,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
             {onTranslate && (
               <button role="switch" aria-checked={translate} onClick={() => { setUntranslatable(''); setTranslation(!translate); }} className={ITEM}>
                 Перевод на русский
-                <span aria-hidden="true" className={`flex h-7 w-12 items-center rounded-full p-0.5 transition-colors ${translate ? 'justify-end bg-primary-700' : 'bg-neutral-400'}`}><span className="size-6 rounded-full bg-white" /></span>
+                <span aria-hidden="true" className={`flex h-7 w-12 items-center rounded-full p-0.5 transition-colors ${translate ? 'justify-end bg-primary-700' : 'bg-neutral-400'}`}><span className="size-6 rounded-full bg-[#fff]" /></span>
               </button>
             )}
             <a href={thumbtack} target="_blank" rel="noopener noreferrer" className={ITEM}>Открыть в Thumbtack<Icon name="link" size={18} /></a>

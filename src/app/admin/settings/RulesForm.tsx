@@ -3,12 +3,14 @@
 import { useEffect, useState } from 'react';
 import { isReady, PROFILES, RULE_FIELDS, RULE_MAX, type ProfileId, type Rules, type SavedRules, type Settings } from '@/lib/admin/rules';
 import type { Schedule } from '@/lib/admin/schedule';
+import type { Theme } from '@/lib/admin/theme';
 import { call } from '../api';
 import AutoSettings, { type JournalLine } from './AutoSettings';
 import AiSettings, { modelName, type Ai } from './AiSettings';
 import TryOut from './TryOut';
 import JobberSettings, { type Jobber } from './JobberSettings';
 import ScheduleSettings from './ScheduleSettings';
+import ThemeSettings from './ThemeSettings';
 
 const FIELDS: Record<keyof Rules, { label: string; hint: string; rows: string }> = {
   how: { label: 'Как отвечать клиентам', hint: 'От чьего имени, каким тоном, что спрашивать, чего не писать.', rows: 'min-h-48' },
@@ -20,7 +22,7 @@ const FIELDS: Record<keyof Rules, { label: string; hint: string; rows: string }>
 
 const same = (a: Rules, b: Rules) => RULE_FIELDS.every((f) => a[f].trim() === b[f].trim());
 
-export default function RulesForm({ initial, first, initialAi, journal, working, jobber, schedule }: { initial: Settings; first: ProfileId; initialAi: Pick<Ai, 'choice' | 'chatgpt'>; journal: Record<ProfileId, JournalLine[]>; working: boolean; jobber: Jobber; schedule: Schedule }) {
+export default function RulesForm({ initial, first, initialAi, journal, working, jobber, schedule, theme }: { initial: Settings; first: ProfileId; initialAi: Pick<Ai, 'choice' | 'chatgpt'>; journal: Record<ProfileId, JournalLine[]>; working: boolean; jobber: Jobber; schedule: Schedule; theme: Theme }) {
   const [saved, setSaved] = useState(initial);
   const [profile, setProfile] = useState<ProfileId>(first);
   // Kept per business, so switching doesn't lose what was typed.
@@ -92,6 +94,7 @@ export default function RulesForm({ initial, first, initialAi, journal, working,
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-6">
+    <ThemeSettings theme={theme} />
     <form onSubmit={save}>
       <h1 className="font-heading text-2xl font-extrabold text-primary-800">Настройки ответов</h1>
       <p className="mt-2 text-sm text-neutral-600">По этим правилам ИИ пишет черновики. Можно писать по-русски: клиенту он всё равно ответит по-английски.</p>

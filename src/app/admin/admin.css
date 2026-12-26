@@ -1,0 +1,79 @@
+/* The admin's light and dark look. The public site has no [data-theme], so nothing here touches it.
+   light-dark() follows color-scheme, so each colour is written once for all three choices. */
+:root:has([data-theme='light']) { color-scheme: light; }
+:root:has([data-theme='dark']) { color-scheme: dark; }
+:root:has([data-theme='auto']) { color-scheme: light dark; }
+
+:root:has([data-theme]) {
+  --surface: light-dark(#FFFFFF, #17212D);
+  --background: light-dark(#F9FAFB, #0F1722);
+  --foreground: light-dark(#111827, #E6ECF3);
+
+  --color-neutral-50: light-dark(#F9FAFB, #0F1722);
+  --color-neutral-100: light-dark(#F3F4F6, #212D3B);
+  --color-neutral-200: light-dark(#E5E7EB, #2A3747);
+  --color-neutral-300: light-dark(#D1D5DB, #415166);
+  --color-neutral-400: light-dark(#9CA3AF, #5F7085);
+  --color-neutral-600: light-dark(#4B5563, #A3B1C2);
+  --color-text-dark: light-dark(#111827, #E6ECF3);
+
+  /* As text and lines. The same names as backgrounds are set below. */
+  --color-primary-900: light-dark(#0B1F4A, #E6ECF3);
+  --color-primary-800: light-dark(#0D2860, #B9D2FF);
+  --color-primary-700: light-dark(#1138A3, #8DB7FF);
+  --color-primary-600: light-dark(#1A4FD0, #5C93F2);
+  --color-primary-500: light-dark(#2563EB, #7AABFF);
+  --color-primary-100: light-dark(#DBEAFE, #21344F);
+  --color-accent-700: light-dark(#B45309, #FBB26A);
+  --color-error: light-dark(#DC2626, #FF9592);
+
+  /* The circles with initials. */
+  --color-orange-200: light-dark(#FED7AA, #573A21);
+  --color-orange-900: light-dark(#7C2D12, #FFD0A3);
+  --color-sky-200: light-dark(#BAE6FD, #1D4560);
+  --color-sky-900: light-dark(#0C4A6E, #B5E2FF);
+  --color-emerald-200: light-dark(#A7F3D0, #1C4C3D);
+  --color-emerald-900: light-dark(#064E3B, #A6EBCB);
+  --color-rose-200: light-dark(#FECDD3, #5A2E3A);
+  --color-rose-900: light-dark(#881337, #FFC4CE);
+  --color-amber-200: light-dark(#FDE68A, #54431B);
+  --color-amber-900: light-dark(#78350F, #FBDF8C);
+  --color-teal-200: light-dark(#99F6E4, #1B4A48);
+  --color-teal-900: light-dark(#134E4A, #9DE8DB);
+  --color-indigo-200: light-dark(#C7D2FE, #363B68);
+  --color-indigo-900: light-dark(#312E81, #CBD3FF);
+}
+
+[data-theme] .bg-white,
+[data-theme] .card { background-color: var(--surface); }
+[data-theme] .bg-white\/85 { background-color: light-dark(rgb(255 255 255 / 0.85), rgb(23 33 45 / 0.88)); }
+/* Under white text. */
+[data-theme] .bg-primary-700:not(:disabled) { background-color: light-dark(#1138A3, #2A56B0); }
+[data-theme] .bg-primary-800,
+[data-theme] .btn-secondary { background-color: light-dark(#0D2860, #2A56B0); }
+[data-theme] .bg-primary-900 { background-color: light-dark(#0B1F4A, #24344A); }
+[data-theme] .bg-error { background-color: light-dark(#DC2626, #C93A3A); }
+/* On our own blue messages, which stay blue. */
+[data-theme] .text-primary-100 { color: #DBEAFE; }
+@media (min-width: 1024px) {
+  [data-theme] .lg\:bg-primary-900 { background-color: light-dark(#0B1F4A, #0A111A); }
+}
+
+/* Chats: a wallpaper of tools behind the messages. */
+.chat-wall {
+  background: light-dark(#E4ECF8, #0C131C) url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%27220%27%20height%3D%27220%27%20fill%3D%27none%27%20stroke%3D%27%234470C4%27%20stroke-opacity%3D%27.14%27%20stroke-width%3D%272%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cg%20transform%3D%27translate%2818%2016%29%20rotate%28-18%2020%2020%29%27%3E%3Cpath%20d%3D%27M4%206h22l8%206H26v4H4zM13%2016v28h6V16%27%2F%3E%3C%2Fg%3E%3Cg%20transform%3D%27translate%28128%2022%29%20rotate%2832%2020%2020%29%27%3E%3Cpath%20d%3D%27M14%200h8v16h-8zM18%2016v24M15%2040h6%27%2F%3E%3C%2Fg%3E%3Cg%20transform%3D%27translate%2872%2082%29%27%3E%3Cpath%20d%3D%27M4%200h12v6H4zM6%206v6h8V6M8%2012v14l2%206%202-6V12M8%2017l4%202M8%2022l4%202%27%2F%3E%3C%2Fg%3E%3Cg%20transform%3D%27translate%28150%20104%29%20rotate%28-10%2020%2020%29%27%3E%3Cpath%20d%3D%27M0%2010h52v14H0zM19%2010v14M33%2010v14M23%2017h6%27%2F%3E%3C%2Fg%3E%3Cg%20transform%3D%27translate%2818%20138%29%20rotate%2824%2020%2020%29%27%3E%3Cpath%20d%3D%27M8%200a11%2011%200%200%200%206%2020v26a5%205%200%200%200%2010%200V20A11%2011%200%200%200%2030%200v10l-6%204h-10l-6-4z%27%2F%3E%3C%2Fg%3E%3Cg%20transform%3D%27translate%28112%20162%29%27%3E%3Cpath%20d%3D%27M0%200h44v10H0zM6%2010v5M13%2010v8M20%2010v5M27%2010v8M34%2010v5%27%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E");
+}
+@media (max-width: 1023px) {
+  .chat-in {
+    animation: chat-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+}
+@keyframes chat-in {
+  from { transform: translateX(28%); opacity: 0; }
+}
+.sheet[open] {
+  animation: sheet-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes sheet-in {
+  from { transform: translateY(40%); opacity: 0; }
+}

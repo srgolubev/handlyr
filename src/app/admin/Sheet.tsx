@@ -16,7 +16,7 @@ export default function Sheet({ open, title, onClose, children }: { open: boolea
     <dialog
       ref={ref} aria-label={title} onClose={onClose}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-      className="sheet m-0 mt-auto max-h-[88dvh] w-full max-w-none overflow-y-auto rounded-t-3xl bg-white text-text-dark backdrop:bg-primary-900/45 sm:m-auto sm:max-w-md sm:rounded-3xl"
+      className="sheet m-0 mt-auto max-h-[88dvh] w-full max-w-none overflow-y-auto rounded-t-3xl bg-white text-text-dark backdrop:bg-black/50 sm:m-auto sm:max-w-md sm:rounded-3xl"
     >
       <div className="px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
         <div className="flex items-center justify-between gap-3">

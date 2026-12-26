@@ -12,6 +12,7 @@ import { readSettings } from '@/lib/admin/settingsStore';
 import AdminShell from '../AdminShell';
 import LoginForm from '../LoginForm';
 import RulesForm from './RulesForm';
+import { readTheme } from '@/lib/admin/themeStore';
 
 const JOURNAL = 50;
 
@@ -36,7 +37,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     <main lang="ru" className="min-h-[100svh] bg-neutral-50 text-text-dark">
       {signedIn ? (
         <AdminShell current="/admin/settings">
-          <RulesForm journal={{ handlyr: journalOf(leads, 'handlyr'), computer: journalOf(leads, 'computer') }} working={lastEventAt !== ''} initial={await readSettings()} schedule={await readSchedule()} initialAi={{ choice: await readChoice(), chatgpt: await chatgptState() }} first={business === 'computer' ? 'computer' : 'handlyr'} jobber={{ connected: await jobberReady(), result: typeof jobber === 'string' ? jobber : '' }} />
+          <RulesForm theme={await readTheme()} journal={{ handlyr: journalOf(leads, 'handlyr'), computer: journalOf(leads, 'computer') }} working={lastEventAt !== ''} initial={await readSettings()} schedule={await readSchedule()} initialAi={{ choice: await readChoice(), chatgpt: await chatgptState() }} first={business === 'computer' ? 'computer' : 'handlyr'} jobber={{ connected: await jobberReady(), result: typeof jobber === 'string' ? jobber : '' }} />
         </AdminShell>
       ) : (
         <LoginForm />
