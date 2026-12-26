@@ -20,5 +20,6 @@ export const POST = (req: Request, { params }: Ctx) => adminRoute(req, async (en
   const body = await req.json().catch(() => null);
   const form = parseBooking(body?.form, lead.booking);
   if (typeof form === 'string') return bad(form);
-  return NextResponse.json(await book(id, form, typeof body.seen === 'string' ? body.seen : ''));
+  const [seen, read] = [body.seen, body.read].map((v) => (typeof v === 'string' ? v : ''));
+  return NextResponse.json(await book(id, form, seen, read));
 });

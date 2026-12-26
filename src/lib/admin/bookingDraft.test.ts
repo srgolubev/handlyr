@@ -198,6 +198,22 @@ test('a time is checked against the calendar and the drive from the exact addres
   assert.equal(await checkTime(form), '');
 });
 
+test('a start that has passed, or is outside working hours, is said', async () => {
+  const at = (day: string, from: string, to: string, zip = '11201') => checkTime({ ...form, zip, start: `${day}T${from}`, end: `${day}T${to}` });
+  const [PAST, OUTSIDE] = ['Это время уже прошло.', 'Время вне ваших рабочих часов.'];
+  assert.equal(await at('2026-12-26', '09:00', '11:00'), PAST); // today, a Saturday
+  assert.equal(await at('2026-12-26', '12:30', '14:00'), '');
+  assert.equal(await at('2026-12-26', '03:00', '05:00'), `${PAST} ${OUTSIDE}`);
+  assert.equal(await at('2026-12-29', '03:00', '05:00'), OUTSIDE);
+  assert.equal(await at('2026-12-29', '09:30', '11:30'), OUTSIDE);
+  assert.equal(await at('2026-12-29', '09:30', '11:30', '11375-1234'), ''); // a nearby ZIP
+  assert.equal(await at('2026-12-29', '16:00', '18:00'), '');
+  assert.equal(await at('2026-12-29', '16:30', '18:30'), OUTSIDE); // must end by then
+  assert.equal(await at('2026-12-31', '17:00', '19:00'), '');
+  visits = null;
+  assert.equal(await at('2026-12-29', '03:00', '05:00'), `${OUTSIDE} Не удалось проверить расписание Jobber.`);
+});
+
 test('a calendar that was not read is said, and an unfinished time is not checked', async () => {
   visits = null;
   assert.equal(await checkTime(form), 'Не удалось проверить расписание Jobber.');

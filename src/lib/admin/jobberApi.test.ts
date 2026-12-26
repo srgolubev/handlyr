@@ -13,11 +13,12 @@ Object.assign(process.env, {
 });
 
 let jobber: typeof import('./jobberApi').jobber;
+let jobberEnded: typeof import('./jobberApi').jobberEnded;
 let jobberReady: typeof import('./jobberApi').jobberReady;
 let JobberError: typeof import('./jobberApi').JobberError;
 let startJobber: typeof import('./jobberApi').startJobber;
 let finishJobber: typeof import('./jobberApi').finishJobber;
-before(async () => ({ jobber, jobberReady, JobberError, startJobber, finishJobber } = await import('./jobberApi')));
+before(async () => ({ jobber, jobberEnded, jobberReady, JobberError, startJobber, finishJobber } = await import('./jobberApi')));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 const file = path.join(dir, 'jobber-tokens.json');
@@ -130,6 +131,34 @@ test('invalid_grant signs out, wrong keys keep the tokens', async () => {
   assert.equal(lost.message, 'Доступ к Jobber закончился. Войдите в Jobber заново');
   assert.equal(lost.oauthError, 'invalid_grant');
   assert.equal(await jobberReady(), false);
+  assert.equal(await jobberEnded(), true);
+});
+
+test('only a lost sign-in counts as ended, until the next one', async () => {
+  assert.equal(await jobberEnded(), false); // a file from before the mark
+  rmSync(file);
+  assert.equal(await jobberEnded(), false);
+  store('old-access', -1);
+  token = () => json({ error: 'invalid_grant' }, 400);
+  await caught(jobber('query { a }'));
+  await caught(jobber('query { a }')); // nothing to refresh with any more
+  assert.equal(await jobberEnded(), true);
+  token = () => json({ access_token: 'new-access', refresh_token: 'second' });
+  const state = (await pressSignIn()).searchParams.get('state');
+  assert.equal(await finish(`code=abc&state=${state}`), '/admin/settings?jobber=ok#jobber');
+  assert.deepEqual([await jobberEnded(), await jobberReady()], [false, true]);
+});
+
+test('codes and paths of errors are logged, never their messages', async () => {
+  const lines = async (answer: unknown) => {
+    api = () => json(answer);
+    log.mock.resetCalls();
+    await caught(jobber('mutation M { a }'));
+    return log.mock.calls.map((c) => c.arguments);
+  };
+  const errors = [{ message: 'private detail', path: ['a', 0, 'b'], extensions: { code: 'INTERNAL' } }, { message: 'private', path: ['private name'], extensions: { code: 'private text' } }];
+  assert.deepEqual(await lines({ data: { a: null }, errors }), [['Jobber API M: 200 INTERNAL a.0.b']]);
+  assert.deepEqual(await lines({ data: { a: { userErrors: [{ message: 'private detail', path: ['input', 'phones', '0'] }, { message: 'private' }] } } }), [['Jobber API M: 200 input.phones.0']]);
 });
 
 test('GraphQL errors and userErrors become JobberError', async () => {

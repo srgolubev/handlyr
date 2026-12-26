@@ -66,6 +66,13 @@ function hoursFor(date: string, s: Schedule, zip: string): Hours {
   return s.nearbyZips.includes(zip.trim().slice(0, 5)) ? s.nearby : s.early;
 }
 
+/** Whether a visit is within the working hours of its day. */
+export function inHours({ start, end }: Slot, s: Schedule, zip: string): boolean {
+  const date = nyDate(start);
+  const { from, to } = hoursFor(date, s, zip);
+  return start >= nyTime(date, from) && end <= nyTime(date, to);
+}
+
 /** Start times to offer a customer, earliest first. */
 export function freeSlots(busy: Busy[], s: Schedule, zip: string, now: number, drive: Drive): Slot[] {
   const today = Date.parse(`${nyDate(now)}T00:00:00Z`);

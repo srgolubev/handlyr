@@ -154,6 +154,18 @@ const dayRu = words('ru-RU', LONG_DAY);
 const hourEn = words('en-US', { hour: 'numeric' });
 const timeEn = words('en-US', { hour: 'numeric', minute: '2-digit' });
 
+export interface About { name: string; start: string }
+
+/**
+ * A message the owner edited, for a new first name or start: the generated sentence in it is replaced.
+ * Null when that sentence is gone, so the owner has to look at the text.
+ */
+export function followVisit(text: string, was: About, is: About): string | null {
+  if (was.name === is.name && was.start === is.start) return text;
+  const [before, after] = [was, is].map((v) => confirmation(v.name, v.start).en.replace('. See you then!', ''));
+  return before && after && text.includes(before) ? text.replaceAll(before, () => after) : null;
+}
+
 /** The message to the customer and its translation. Empty without a time. */
 export function confirmation(firstName: string, start: string): { en: string; ru: string } {
   if (nyMoment(start) === null) return { en: '', ru: '' };

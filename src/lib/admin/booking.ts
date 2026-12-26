@@ -2,9 +2,11 @@ import 'server-only';
 import { checkTime, plainStreet } from './bookingDraft';
 import { fixedFields, isFixed, isPast, sameText, type BookingForm } from './bookingForm';
 import { normalizePhone } from './contacts';
+import { reread } from './conversation';
 import { JobberError, jobber } from './jobberApi';
-import { confirmationProblem, isBookable, mergeMessages, stopAuto, type Booking, type Lead } from './leads';
-import { editLead, readLeads, updateLead } from './leadStore';
+import { confirmationProblem, isBookable, lastFromCustomer, mergeMessages, stopAuto, type Booking, type Lead } from './leads';
+import { editLead, readLeads } from './leadStore';
+import { namesOtherTime } from './offer';
 import { reportStatus } from './report';
 import { nyMoment } from './slots';
 import { isAuthorized, sendMessage, ThumbtackError } from './thumbtackApi';
@@ -23,9 +25,12 @@ const MUTATION_TIMEOUT = 30_000;
 const SETTLE = 2 * 60_000;
 
 const ASK_AGAIN = 'Jobber не ответил. Через пару минут нажмите «Продолжить», проверю, что уже создано.';
+const FAILED = 'Jobber вернул ошибку. Через пару минут нажмите «Продолжить», проверю, что уже создано.';
 const NOT_YET = 'Jobber ещё не показал запись. Подождите пару минут и нажмите «Продолжить» ещё раз.';
 const SEVERAL = 'В Jobber несколько подходящих записей. Проверьте там, прежде чем продолжать.';
 const GONE = 'Записи, с которой надо продолжить, уже нет в Jobber. Проверьте там.';
+const NEWS = 'Клиент написал новое сообщение. Прочитайте его и откройте форму ещё раз.';
+const NEWS_LATE = 'Визит записан, но клиент написал новое сообщение. Подтверждение не отправлено, ответьте в чате.';
 
 export interface Booked {
   lead: Lead;
@@ -63,6 +68,10 @@ const readClientsSince = (at: number) => `query BookingClientsSince {
     nodes { id name createdAt phones { number normalizedPhoneNumber } } pageInfo { hasNextPage }
   }
 }`;
+/** Any phone the search finds, of any client. It may bring more than asked for. */
+const READ_PHONES = `query BookingPhones($phone: String!) {
+  clientPhones(first: 100, searchTerm: $phone) { nodes { number normalizedPhoneNumber } pageInfo { hasNextPage } }
+}`;
 const READ_JOBS = `query BookingJobs($id: EncodedId!) {
   client(id: $id) { jobs(first: 100) { nodes { id createdAt jobberWebUri property { id } request { id } } pageInfo { hasNextPage } } }
 }`;
@@ -70,19 +79,19 @@ const READ_VISITS = `query BookingVisits($id: EncodedId!) {
   job(id: $id) { visits(first: 100) { nodes { id startAt endAt } pageInfo { hasNextPage } } }
 }`;
 const EDIT_CLIENT = `mutation BookingClientEdit($id: EncodedId!, $input: ClientEditInput!) {
-  clientEdit(clientId: $id, input: $input) { client { id } userErrors { message } }
+  clientEdit(clientId: $id, input: $input) { client { id } userErrors { message path } }
 }`;
 const CREATE_CLIENT = `mutation BookingClientCreate($input: ClientCreateInput!) {
-  clientCreate(input: $input) { client { id } userErrors { message } }
+  clientCreate(input: $input) { client { id } userErrors { message path } }
 }`;
 const CREATE_PROPERTY = `mutation BookingPropertyCreate($clientId: EncodedId!, $input: PropertyCreateInput!) {
-  propertyCreate(clientId: $clientId, input: $input) { properties { id } userErrors { message } }
+  propertyCreate(clientId: $clientId, input: $input) { properties { id } userErrors { message path } }
 }`;
 const CREATE_JOB = `mutation BookingJobCreate($input: JobCreateAttributes!) {
-  jobCreate(input: $input) { job { id jobberWebUri } userErrors { message } }
+  jobCreate(input: $input) { job { id jobberWebUri } userErrors { message path } }
 }`;
 const CREATE_VISIT = `mutation BookingVisitCreate($jobId: EncodedId!, $input: VisitCreateInput!) {
-  visitCreate(jobId: $jobId, input: $input) { createdVisits { id startAt endAt } userErrors { message } }
+  visitCreate(jobId: $jobId, input: $input) { createdVisits { id startAt endAt } userErrors { message path } }
 }`;
 
 /** Reads from Jobber. Without an answer the work ends: what isn't known may exist. */
@@ -133,8 +142,11 @@ const jobberTime = (local: string) => ({ date: local.slice(0, 10), time: `${loca
 const shared = globalThis as typeof globalThis & { __adminBookings?: Set<string> };
 const busy = (shared.__adminBookings ??= new Set());
 
-/** Does what is left to do for this booking. `seen` is the warning about the time that the owner has read. */
-export async function book(id: string, form: BookingForm, seen = ''): Promise<Booked> {
+/**
+ * Does what is left to do for this booking. `seen` is the warning about the time that the owner has read,
+ * `read` the customer's last message when the form was opened.
+ */
+export async function book(id: string, form: BookingForm, seen = '', read = ''): Promise<Booked> {
   const find = async () => (await readLeads(ENV)).leads.find((l) => l.id === id);
   const mine = !busy.has(id);
   if (mine) busy.add(id);
@@ -143,7 +155,7 @@ export async function book(id: string, form: BookingForm, seen = ''): Promise<Bo
     lead = await find();
     if (!lead) throw new Error('No such lead');
     if (!mine) return { lead, problem: 'Запись уже идёт. Подождите минуту.' };
-    return await run(lead.id, form, seen);
+    return await run(lead.id, form, seen, read);
   } catch (e) {
     if (!lead || !(e instanceof Stop || e instanceof TimeWarning)) throw e;
     return { lead: (await find()) ?? lead, [e instanceof Stop ? 'problem' : 'warning']: e.message };
@@ -165,7 +177,7 @@ async function takeOver(id: string): Promise<Lead> {
   return lead;
 }
 
-async function run(id: string, form: BookingForm, seen: string): Promise<Booked> {
+async function run(id: string, form: BookingForm, seen: string, read: string): Promise<Booked> {
   const lead = await takeOver(id);
   if (lead.booking?.visitId && !isBookable(lead)) return { lead, problem: confirmationProblem(lead) || undefined };
 
@@ -173,6 +185,7 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
   if (fixedFields(old, form.requestId).some((key) => old?.form?.[key] !== form[key])) {
     throw new Stop('Часть данных уже отправлена в Jobber, а в форме они другие. Откройте форму ещё раз.');
   }
+  if (form.message && namesOtherTime(form.message, form.start, form.end)) throw new Stop('В сообщении клиенту другое время.');
   /** What is known to exist. Records made for another request are of no use. */
   let known: Booking = { at: old?.at ?? new Date().toISOString() };
   const isSameRequest = old?.form?.requestId === form.requestId;
@@ -197,6 +210,11 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
     if (!checked) {
       const warning = await checkTime(form);
       if (warning && warning !== seen) throw new TimeWarning(warning);
+      const latest = await reread(ENV, id).catch((e) => {
+        if (!(e instanceof ThumbtackError)) throw e;
+        throw new Stop(`Не удалось перечитать чат, ничего нового не создано. ${e.message}.`);
+      });
+      if (latest && lastFromCustomer(latest) !== read) throw new Stop(NEWS);
       checked = true;
     }
     await write({ pending, pendingAt: new Date().toISOString() }, true);
@@ -205,7 +223,8 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
       data = await jobber<T>(query, variables, MUTATION_TIMEOUT);
     } catch (e) {
       if (!(e instanceof JobberError)) throw e;
-      if (e.unknown) throw new Stop(ASK_AGAIN);
+      // Any other answer than a server's own failure is an error next to data.
+      if (e.unknown) throw new Stop(e.status > 0 && e.status < 500 ? FAILED : ASK_AGAIN);
       await write({});
       throw new Stop(`${e.message}.`);
     }
@@ -218,7 +237,7 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
   // The visit was made and the site stopped before the rest.
   if (known.visitId) {
     await write({}, true);
-    return confirm(id, form, known);
+    return confirm(id, form, known, read);
   }
 
   const jobsOfClient = async () =>
@@ -248,6 +267,10 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
 
     if (!client) {
       if (isSameRequest) letSettle('client');
+      if (form.phone) {
+        const { clientPhones } = await look<{ clientPhones: Page<Phone> }>(READ_PHONES, { phone: form.phone });
+        if (hasPhone(nodesOf(clientPhones), form.phone)) throw new Stop('В Jobber уже есть клиент с этим телефоном. Выберите его заявку или запишите визит в Jobber.');
+      }
       const [firstName, ...rest] = form.name.split(/\s+/);
       const phones = form.phone ? [{ number: form.phone, primary: true }] : undefined;
       await step<{ clientCreate?: { client?: { id: string } | null } }>('client', CREATE_CLIENT, { input: { firstName, lastName: rest.join(' ') || undefined, phones } },
@@ -278,15 +301,15 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
   }
 
   const texts = { title: form.title || undefined, instructions: form.notes || undefined };
-  let mayHaveVisit = old?.pending === 'visit';
   if (old?.pending === 'job') {
     const jobs = await jobsOfClient();
     const taken = new Set((await readLeads(ENV)).leads.filter((l) => l.id !== id).map((l) => l.booking?.jobId));
     const job = only(jobs.filter((j) => isRecent(j.createdAt) && j.property?.id === known.propertyId && !taken.has(j.id)));
     if (job) known = { ...known, ...jobIds(job) };
     else refuseSecond(jobs);
-    mayHaveVisit = Boolean(job);
   }
+  // The owner may have added a visit by hand after a refusal.
+  const mayHaveVisit = Boolean(known.jobId);
   if (!known.jobId) {
     letSettle('job');
     await step<{ jobCreate?: { job?: Job | null } }>('job', CREATE_JOB, {
@@ -316,7 +339,7 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
     await step<{ visitCreate?: { createdVisits?: Visit[] } }>('visit', CREATE_VISIT, { jobId: known.jobId, input: { visits: [{ ...texts, schedule }] } },
       (data) => (data.visitCreate?.createdVisits?.[0] ? visitIds(data.visitCreate.createdVisits[0]) : undefined));
   }
-  return confirm(id, form, known);
+  return confirm(id, form, known, read);
 }
 
 /** The client that a try without an answer may have created. Without a phone in the form ours has none either, unlike a namesake. */
@@ -328,16 +351,18 @@ async function findClient(form: BookingForm, isRecent: (at: string) => boolean, 
 }
 
 /** After the visit exists: the status, then the message. A failure here changes nothing in Jobber. */
-async function confirm(id: string, form: BookingForm, booking: Booking): Promise<Booked> {
-  const latest = (await readLeads(ENV)).leads.find((l) => l.id === id);
+async function confirm(id: string, form: BookingForm, booking: Booking, read: string): Promise<Booked> {
+  const reporting = await isAuthorized(ENV);
+  // Unlike other changes of the status, this one doesn't mean that the last message is dealt with.
+  const latest = await editLead(ENV, id, (l) => (l.status !== 'open' && l.status !== 'booked' ? l
+    : { ...l, status: 'booked', statusAt: new Date().toISOString(), lostBy: undefined, unsent: reporting }));
   if (!latest) throw new Stop('Визит создан в Jobber, но заявка уже удалена из админки. Клиенту ничего не отправлено.');
-  if (latest.status !== 'open' && latest.status !== 'booked') {
+  if (latest.status !== 'booked') {
     return { lead: latest, problem: 'Заявку закрыли, пока создавался визит. Он остался в Jobber, клиенту ничего не отправлено.' };
   }
 
   const problems: string[] = [];
-  const reporting = await isAuthorized(ENV);
-  let lead = (await updateLead(ENV, id, { status: 'booked', unsent: reporting })) ?? latest;
+  let lead = latest;
   if (reporting) {
     const told = await reportStatus(ENV, id);
     lead = told.lead;
@@ -345,29 +370,38 @@ async function confirm(id: string, form: BookingForm, booking: Booking): Promise
   }
   const done = (): Booked => ({ lead, problem: problems.join(' ') || undefined });
 
-  if (!isOnTime(booking, form)) {
-    problems.push(`Jobber записал визит на другое время: ${when(booking.start)}. Проверьте его там. Подтверждение не отправлено.`);
-    return done();
-  }
-  if (!form.message) return done();
-  if (isPast(form.start.slice(0, 10))) {
-    problems.push('Визит уже прошёл, подтверждение не отправлено.');
+  const isLate = nyMoment(form.start)! <= Date.now();
+  if (!isOnTime(booking, form)) problems.push(`Jobber записал визит на другое время: ${when(booking.start)}. Проверьте его там. Подтверждение не отправлено.`);
+  else if (form.message && isLate) problems.push('Время визита уже прошло, подтверждение не отправлено.');
+  const isWanted = form.message !== '' && isOnTime(booking, form) && !isLate;
+
+  try {
+    lead = (await reread(ENV, id)) ?? lead;
+  } catch (e) {
+    if (!(e instanceof ThumbtackError)) throw e;
+    problems.push(`Визит записан, но не удалось перечитать чат. ${e.message}. Подтверждение не отправлено, проверьте чат и напишите клиенту.`);
     return done();
   }
 
   const mark = (message: Booking['message']) => (l: Lead): Lead => ({ ...l, booking: { ...l.booking!, message } });
   // Written down first: after a crash it must not go out a second time.
-  let mine = false;
+  let next = '' as '' | 'send' | 'news' | 'done';
   lead = (await editLead(ENV, id, (l) => {
+    next = '';
     if (l.status !== 'booked' || !l.booking || l.booking.message) return l;
+    // The lead stays among the ones to answer.
+    if (lastFromCustomer(l) !== read) { next = 'news'; return l; }
+    const answered = { ...l, answeredAt: new Date().toISOString() };
+    next = 'done';
+    if (!isWanted) return answered;
     // After a crash the owner may have sent it by hand.
-    if (l.messages.some((m) => m.from === 'business' && m.text === form.message)) return mark('sent')(l);
-    mine = true;
-    return mark('sending')(l);
+    if (l.messages.some((m) => m.from === 'business' && m.text === form.message)) return mark('sent')(answered);
+    next = 'send';
+    return mark('sending')(answered);
   })) ?? lead;
-  if (!mine && lead.booking?.message === 'sent') return done();
-  if (!mine) {
-    problems.push('Заявку изменили, пока создавался визит. Подтверждение не отправлено.');
+  if (next === 'done') return done();
+  if (next !== 'send') {
+    problems.push(next === 'news' ? NEWS_LATE : 'Заявку изменили, пока создавался визит. Подтверждение не отправлено.');
     return done();
   }
   try {

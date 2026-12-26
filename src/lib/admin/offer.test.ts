@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 import type { Lead, Message } from './leads';
-import { customerWords, fillTimes, slotList, takenFlaw, timeFlaws, type Written } from './offer';
+import { customerWords, fillTimes, namesOtherTime, slotList, takenFlaw, timeFlaws, type Written } from './offer';
 import type { Slot } from './slots';
 
 const TIME = 'ИИ назвал время, которого нет среди свободных, ответ не отправлен.';
@@ -74,13 +74,52 @@ test('questions about the job are left alone', () => {
     'It dries after 2 or 3 hours.', 'Is it at 5 Example St?', 'Is it on the 2nd floor?', 'Is it 1/2 or 3/4 plywood?', 'Is the wall in direct sun?', 'I see you need two shelves.',
     'Could you send a photo today?', 'I\'ll get back to you today.', 'Good morning! Do mornings or afternoons suit you?', 'I\'ll confirm it shortly.', 'It\'s not confirmed yet.',
     'May I look at 2 photos?', 'Do you need this done today, or is your schedule flexible?', 'When do you need this done, this week or next week?',
-    'Is this something you need today?', 'I see you\'re hoping to have this done by Friday. What size is the TV?', 'Will the dresser arrive tomorrow or is it already there?',
+    'Is this something you need today?', 'Will the dresser arrive tomorrow or is it already there?',
     'Just checking in. Do you still need the TV mounted on Monday?', 'I\'ll get that confirmed for you shortly.', 'I have some availability. What size is the TV?',
     'Thanks for reaching out today!', 'Just checking in on your request from Friday.',
   ]) for (const slots of [FREE, null]) {
     ok(text, { slots });
     ok(text, { slots, auto: null });
   }
+});
+
+test('a deadline in an automatic reply must be the customer\'s own', () => {
+  for (const text of ['You need this by Friday, no problem.', 'I see you\'re hoping to have this done by Friday. What size is the TV?']) {
+    for (const slots of [FREE, null]) {
+      ok(text, { customer: 'I need it by Friday', slots });
+      bad(text, { customer: 'I need it by Thursday', slots });
+      bad(text, { slots });
+      ok(text, { slots, auto: null });
+    }
+  }
+});
+
+test('a booked visit may be named and called confirmed in a draft', () => {
+  const draft = (reply: string, visit = slot(TEN), slots: Slot[] | null = FREE) =>
+    timeFlaws({ reply, russian: reply.includes('{times}') ? '{times}' : '', offers: reply.includes('{times}') ? [ONE] : [] }, slots, '', visit);
+  for (const text of ['You\'re confirmed for Tuesday, December 29 at 10 AM.', 'See you Tuesday!', 'See you then!', 'Your visit is confirmed, 10 AM to 12 PM.', 'I\'ll be there Tuesday at 10.']) {
+    for (const slots of [FREE, null]) assert.deepEqual(draft(text, undefined, slots), [], text);
+  }
+  assert.deepEqual(draft('You\'re confirmed for Tuesday, January 5 at 10 AM.', slot('2027-01-05T10:00')), []); // not the nearest Tuesday
+  assert.deepEqual(draft('You\'re confirmed for Wednesday at 10 AM.'), [TIME, BOOKED]);
+  assert.deepEqual(draft('You\'re confirmed for Tuesday at 1 PM.'), [TIME, BOOKED]);
+  assert.deepEqual(draft('You\'re booked for {times}.'), [BOOKED]);
+  assert.deepEqual(draft('I can come Wednesday.'), [TIME]);
+});
+
+test('a message to the customer may name only the time of its visit', () => {
+  const other = (text: string, start = TEN, end = '2026-12-29T12:00') => namesOtherTime(text, start, end);
+  for (const text of [
+    'You\'re confirmed for Tuesday, December 29 at 10 AM. See you then!', 'See you Tues at 10!', 'See you on 12/29, 10:00.', 'See you the 29th at 10 o’clock.', 'All set, thank you!', '',
+    'Tuesday, 10 AM to 12 PM.', 'It\'s at 5 Example St, on the 2nd floor. I charge $85.', 'Have a great weekend!', 'Thanks for reaching out today! See you Tuesday.', 'It takes about 30 minutes.',
+  ]) assert.equal(other(text), false, text);
+  for (const text of [
+    'See you Wednesday!', 'See you at 2 PM.', 'See you at 10 PM.', 'See you December 30.', 'See you January 29.', 'See you on 12/30.', 'See you tomorrow!', 'See you Tuesday at noon.', 'See you at 14:00.',
+  ]) assert.equal(other(text), true, text);
+  assert.equal(other('See you tomorrow at 9:30 AM!', '2026-12-27T09:30', '2026-12-27T11:30'), false);
+  // Further away than offers go.
+  assert.equal(other('You\'re confirmed for Tuesday, March 30 at 10 AM.', '2027-03-30T10:00', '2027-03-30T12:00'), false);
+  assert.equal(other('You\'re confirmed for Tuesday, March 23 at 10 AM.', '2027-03-30T10:00', '2027-03-30T12:00'), true);
 });
 
 test('a visit is never settled', () => {

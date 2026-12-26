@@ -5,7 +5,7 @@ import type { AiModel } from './aiModels';
 import { isUsPhone, LIMITS, nameOf, type BookingForm } from './bookingForm';
 import { autoPrompt, BOOKING_PROMPT, systemPrompt } from './draftRules';
 import type { Lead } from './leads';
-import { customerWords, fillTimes, IN_DRAFT, slotList, timeFlaws } from './offer';
+import { customerWords, fillTimes, IN_DRAFT, slotList, timeFlaws, visitLabel } from './offer';
 import type { Rules } from './rules';
 import { nyMoment, type Slot } from './slots';
 
@@ -28,8 +28,15 @@ const IMAGE = /\.(jpe?g|png|webp|gif)$/i;
 
 const isPhoto = (a: { name: string; url: string }) => IMAGE.test(a.name) || IMAGE.test(new URL(a.url).pathname);
 
+/** The visit scheduled from here, until it's over. */
+function bookedVisit({ status, booking }: Lead): Slot | undefined {
+  if (status !== 'booked' || !booking?.visitId || !booking.start || !booking.end) return undefined;
+  const visit = { start: Date.parse(booking.start), end: Date.parse(booking.end) };
+  return visit.end > Date.now() ? visit : undefined;
+}
+
 /** What the AI sees. The phone and address stay here: a reply doesn't need them. */
-function describe(lead: Lead, photosAttached: number, slots: Slot[] | null): string {
+function describe(lead: Lead, photosAttached: number, slots: Slot[] | null, visit?: Slot): string {
   const all = [...lead.attachments, ...lead.messages.flatMap((m) => m.attachments)];
   return `<lead>\n${JSON.stringify({
     customer_first_name: lead.name === 'Без имени' ? '' : lead.name.split(/\s+/)[0],
@@ -38,6 +45,7 @@ function describe(lead: Lead, photosAttached: number, slots: Slot[] | null): str
     questionnaire: lead.details,
     preferred_times: lead.times,
     free_times: slots ? slotList(slots) : undefined,
+    booked_visit: visit && visitLabel(visit),
     files_sent: all.length,
     photos_attached: photosAttached,
     conversation: lead.messages.map((m) => ({ from: m.from, sent_at: m.sentAt, text: m.text, files: m.attachments.length })),
@@ -45,11 +53,11 @@ function describe(lead: Lead, photosAttached: number, slots: Slot[] | null): str
 }
 
 /** The lead with its photos, and the same without them: Thumbtack's photo links may be private or expired. */
-function ask(lead: Lead, task: string, slots: Slot[] | null): { content: Part[]; lighter?: Part[] } {
+function ask(lead: Lead, task: string, slots: Slot[] | null, visit?: Slot): { content: Part[]; lighter?: Part[] } {
   const photos = [...lead.attachments, ...lead.messages.flatMap((m) => m.attachments)].filter(isPhoto).slice(-MAX_PHOTOS);
   const content = (images: typeof photos): Part[] => [
     ...images.map((p) => ({ type: 'image' as const, url: p.url })),
-    { type: 'text', text: `${describe(lead, images.length, slots)}\n\n${task}` },
+    { type: 'text', text: `${describe(lead, images.length, slots, visit)}\n\n${task}` },
   ];
   return { content: content(photos), lighter: photos.length ? content([]) : undefined };
 }
@@ -60,18 +68,19 @@ const idsOf = (offers: unknown): string[] => (Array.isArray(offers) ? offers.map
 
 /** `slots` are the free visit times, null when the calendar isn't known. */
 export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish: string, current: string, slots: Slot[] | null): Promise<Draft> {
+  const visit = bookedVisit(lead);
   const task = [
-    slots && nowInNewYork(),
+    (slots || visit) && nowInNewYork(),
     current && `<current_draft>\n${current}\n</current_draft>`,
     wish && `<owner_wish>\n${wish}\n</owner_wish>`,
     current ? 'Rewrite the current draft.' : 'Write the next reply to this customer.',
   ].filter(Boolean).join('\n\n');
   const { reply, russian, offers } = await askJson<Partial<Draft & { offers: string[] }>>(model, {
-    system: systemPrompt(rules, slots !== null), schema: SCHEMA, ...ask(lead, task, slots),
+    system: systemPrompt(rules, slots !== null, visit !== undefined), schema: SCHEMA, ...ask(lead, task, slots, visit),
   });
   if (typeof reply !== 'string' || !reply.trim() || typeof russian !== 'string') throw new AiError('ИИ не смог написать черновик. Попробуйте ещё раз');
   const ids = idsOf(offers);
-  const warning = timeFlaws({ reply, russian, offers: ids }, slots, customerWords(lead)).map((f) => IN_DRAFT[f]).join(' ');
+  const warning = timeFlaws({ reply, russian, offers: ids }, slots, customerWords(lead), visit).map((f) => IN_DRAFT[f]).join(' ');
   const written = (text: string, language: 'en' | 'ru') => fillTimes(text.trim(), ids, slots ?? [], language);
   return { reply: written(reply, 'en'), russian: written(russian, 'ru'), ...(warning && { warning }) };
 }

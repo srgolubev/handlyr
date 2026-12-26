@@ -5,7 +5,7 @@ import path from 'node:path';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import { jar } from '../../../scripts/testCookies';
 import type { BookingForm } from './bookingForm';
-import { confirmationProblem, type Booking, type Lead } from './leads';
+import { confirmationProblem, needsReply, type Booking, type Lead, type Message } from './leads';
 
 // The button that schedules a visit, with a fake Jobber that keeps what was created, and a fake Thumbtack.
 
@@ -39,6 +39,10 @@ const saveLead = (change: Partial<Lead>) => save('thumbtack.json', { leads: [{ .
 
 const ASK = 'Jobber не ответил. Через пару минут нажмите «Продолжить», проверю, что уже создано.';
 const NOT_YET = 'Jobber ещё не показал запись. Подождите пару минут и нажмите «Продолжить» ещё раз.';
+const FAILED = 'Jobber вернул ошибку. Через пару минут нажмите «Продолжить», проверю, что уже создано.';
+const NEWS = 'Клиент написал новое сообщение. Прочитайте его и откройте форму ещё раз.';
+const NEWS_LATE = 'Визит записан, но клиент написал новое сообщение. Подтверждение не отправлено, ответьте в чате.';
+const OTHER_TIME = 'В сообщении клиенту другое время.';
 const SEVERAL = 'В Jobber несколько подходящих записей. Проверьте там, прежде чем продолжать.';
 const LOST = 'Не знаю, дошло ли подтверждение. Проверьте чат Thumbtack.';
 const TEXT = "Hi Alex, you're confirmed for Tuesday, December 29 at 10 AM. See you then!";
@@ -66,8 +70,10 @@ let calls: string[];
 let inputs: Record<string, Record<string, object>>;
 let texts: string[];
 let queries: string[];
-/** What goes wrong with a call: 'refuse' is a userError, 'lost' was done but not answered, 'dropped' was never done. */
-let trouble: Record<string, 'refuse' | 'lost' | 'dropped' | 'down' | 'empty'>;
+/** What goes wrong with a call: 'refuse' is a userError, 'lost' was done but not answered, 'dropped' was never done, 'failed' is an error next to data. */
+let trouble: Record<string, 'refuse' | 'lost' | 'dropped' | 'down' | 'empty' | 'failed'>;
+/** The conversation as Thumbtack has it. */
+let thread: object[];
 /** Runs when a call arrives, before anything happens. */
 let on: Record<string, () => void>;
 let log: ReturnType<typeof mock.method<Console, 'error'>>;
@@ -117,6 +123,7 @@ function answerQuery(name: string, v: Record<string, string>): object | null {
   if (name === 'BookingRequest') return { request: requests[v.id] ? { client: clientNode(requests[v.id]) } : null };
   if (name === 'BookingClient') return { client: clientNode(v.id) };
   if (name === 'BookingClientsSince') return { clients: page(clients) };
+  if (name === 'BookingPhones') return { clientPhones: page(clients.flatMap((c) => c.phones)) }; // the search may bring more than asked
   if (name === 'BookingJobs') {
     return { client: { jobs: page(jobs.filter((j) => j.clientId === v.id).map((j) => ({ ...j, jobberWebUri: `https://secure.getjobber.com/jobs/${j.id}`, property: { id: j.propertyId }, request: j.requestId ? { id: j.requestId } : null }))) } };
   }
@@ -137,16 +144,17 @@ function jobberAnswers({ query, variables }: { query: string; variables: Record<
   const wrong = trouble[field];
   if (wrong === 'dropped') throw new TypeError('network');
   if (wrong === 'down') return new Response('', { status: 503 });
-  if (wrong === 'refuse') return Response.json({ data: { [field]: { userErrors: [{ message: 'Private detail refused' }] } } });
+  if (wrong === 'refuse') return Response.json({ data: { [field]: { userErrors: [{ message: 'Private detail refused', path: ['input', 'phones', '0'] }] } } });
   const data = kind === 'mutation' ? { [field]: { ...mutations[field](variables), userErrors: [] } } : answerQuery(name, variables);
   if (wrong === 'lost') throw new TypeError('network');
+  if (wrong === 'failed') return Response.json({ data: { [field]: null }, errors: [{ message: 'Private detail failed', path: [field, 0], extensions: { code: 'INTERNAL' } }] });
   if (wrong === 'empty') return Response.json({ data: { [field]: { userErrors: [] } } });
   return data ? Response.json({ data }) : new Response('', { status: 503 });
 }
 
 const count = (call: string) => calls.filter((c) => c === call).length;
 /** Presses again as the page does: with the form that was saved. */
-const again = (change: Partial<BookingForm> = {}, seen = '') => { calls = []; return book('1', { ...form, ...readLead().booking?.form, ...change }, seen); };
+const again = (change: Partial<BookingForm> = {}, seen = '', read = '') => { calls = []; return book('1', { ...form, ...readLead().booking?.form, ...change }, seen, read); };
 const later = (minutes: number) => mock.timers.setTime(Date.now() + minutes * MINUTE);
 const bookingNow = (): Booking => readLead().booking!;
 
@@ -155,7 +163,7 @@ beforeEach(async () => {
   mock.timers.reset();
   mock.timers.enable({ apis: ['Date'], now: NOW });
   log = mock.method(console, 'error', () => {});
-  [calls, inputs, texts, queries, trouble, on, calendar] = [[], {}, [], [], {}, {}, []];
+  [calls, inputs, texts, queries, trouble, on, calendar, thread] = [[], {}, [], [], {}, {}, [], []];
   const old = '2026-12-26T15:00:00.000Z';
   clients = [{ id: 'client-1', createdAt: old, name: 'Alex Sample', phones: [{ number: '(212) 555-0101', normalizedPhoneNumber: '+12125550101' }] }];
   [properties, jobs, visits, requests] = [[], [], [], { 'request-1': 'client-1' }];
@@ -173,7 +181,10 @@ beforeEach(async () => {
     const body = init.body ? JSON.parse(String(init.body)) : {};
     if (url.startsWith('https://api.getjobber.com/')) return jobberAnswers(body);
     assert.ok(url.startsWith('https://api.thumbtack.com/'), url);
-    if (init.method !== 'POST') return Response.json({ data: [] });
+    if (init.method !== 'POST') {
+      on.thread?.();
+      return trouble.thread ? new Response('', { status: 503 }) : Response.json({ data: thread });
+    }
     const call = url.endsWith('/job-status') ? 'status' : 'message';
     on[call]?.();
     calls.push(call);
@@ -380,8 +391,12 @@ test('only what this booking could have created is taken for it', async () => {
     { id: 'namesake', createdAt: now(), name: 'Alex Sample', phones: [{ number: '2125550177', normalizedPhoneNumber: null }] },
     { id: 'long-ago', createdAt: '2026-12-20T15:00:00Z', name: 'Alex Sample', phones: [{ number: '2125550142', normalizedPhoneNumber: null }] },
   );
-  trouble = { jobCreate: 'dropped' };
+  trouble = {};
   later(3);
+  assert.match((await again()).problem!, /уже есть клиент с этим телефоном/); // not ours, so it isn't taken
+  assert.deepEqual(calls, []);
+  clients.pop();
+  trouble = { jobCreate: 'dropped' };
   await again();
   assert.equal(clients.at(-1)!.id, bookingNow().clientId); // a client of its own
   const { clientId, propertyId } = bookingNow() as Required<Booking>;
@@ -527,10 +542,10 @@ test('a visit found at another time is not confirmed', async () => {
   trouble = { visitCreate: 'lost' };
   await book('1', form);
   trouble = {};
-  const { problem } = await again({ start: '2026-12-30T10:00', end: '2026-12-30T12:00' });
+  const { problem } = await again({ start: '2026-12-30T10:00', end: '2026-12-30T12:00', message: '' });
   assert.match(problem!, /уже создан в Jobber на 29 дек\., 10:00/);
   assert.deepEqual([calls, texts], [[], []]);
-  assert.equal((await again({ start: form.start, end: form.end })).problem, undefined);
+  assert.equal((await again({ start: form.start, end: form.end, message: TEXT })).problem, undefined);
   assert.equal(visits.length, 1);
 });
 
@@ -641,7 +656,7 @@ test('when the visit exists only the message may still change', async () => {
 
 test('a visit whose day has passed is still looked for, but not created or confirmed', async () => {
   const late = () => mock.timers.setTime(Date.parse('2026-12-31T12:00:00-05:00'));
-  const next = { form: { ...form, start: '2027-01-05T10:00', end: '2027-01-05T12:00' } };
+  const next = { form: { ...form, start: '2027-01-05T10:00', end: '2027-01-05T12:00', message: 'See you Tuesday, January 5!' } };
   jar.clear();
   await startSession();
   trouble = { visitCreate: 'dropped' };
@@ -650,7 +665,7 @@ test('a visit whose day has passed is still looked for, but not created or confi
   late();
   assert.match((await press({ form })).problem, /дата уже прошла/);
   assert.equal(count('visitCreate'), 1);
-  assert.equal((await press({ form: { ...form, start: '2026-12-30T10:00', end: '2026-12-30T12:00' } })).status, 400); // not the saved one
+  assert.equal((await press({ form: { ...form, start: '2026-12-30T10:00', end: '2026-12-30T12:00', message: '' } })).status, 400); // not the saved one
   assert.equal((await press(next)).problem, undefined);
   assert.equal(visits.length, 1);
 
@@ -662,7 +677,7 @@ test('a visit whose day has passed is still looked for, but not created or confi
   trouble = {};
   late();
   const { lead, problem } = await press({ form });
-  assert.match(problem, /уже прошёл.*не отправлено/);
+  assert.equal(problem, 'Время визита уже прошло, подтверждение не отправлено.');
   assert.deepEqual([lead.status, lead.booking.visitId, visits.length, texts], ['booked', 'visit-1', 1, []]);
 });
 
@@ -673,11 +688,143 @@ test('a refused message or status leaves the booking', async () => {
   assert.deepEqual([lead.status, lead.unsent, lead.booking!.message, lead.booking!.visitId], ['booked', true, undefined, 'visit-1']);
 });
 
-test('signed out of Thumbtack the message is surely not sent', async () => {
+test('when the chat cannot be read again nothing is created', async () => {
+  trouble = { thread: 'down' };
+  assert.match((await book('1', form)).problem!, /^Не удалось перечитать чат, ничего нового не создано\. Thumbtack вернул ошибку 503\.$/);
   rmSync(file('thumbtack-tokens.json'));
-  const { lead, problem } = await book('1', form);
-  assert.match(problem!, /Подтверждение не отправлено. Сначала войдите в Thumbtack/);
-  assert.deepEqual([lead.status, lead.unsent, lead.booking!.message, calls.includes('status')], ['booked', false, undefined, false]);
+  assert.match((await book('1', form)).problem!, /Сначала войдите в Thumbtack/);
+  assert.deepEqual([calls, readLead().booking, readLead().status], [[], undefined, 'open']);
+});
+
+/** A customer's message as Thumbtack sends it. */
+const wrote = (messageID: string, text = 'Sorry, I have to cancel') => ({ messageID, from: 'Customer', text, sentAt: now() });
+const saved = (messageId: string): Message => ({ id: messageId, from: 'customer', text: 'Yes', sentAt: now(), attachments: [] });
+
+test('a customer message the form was not opened with stops everything', async () => {
+  saveLead({ messages: [saved('yes')] });
+  thread = [wrote('yes')];
+  later(1);
+  thread.push(wrote('cancel'));
+  const { lead, problem } = await book('1', form, '', 'yes');
+  assert.equal(problem, NEWS);
+  assert.deepEqual([calls, lead.booking, lead.messages.map((m) => m.id), needsReply(lead)], [[], undefined, ['yes', 'cancel'], true]);
+  // A page that doesn't say what it has read is treated the same.
+  assert.equal((await book('1', form)).problem, NEWS);
+  assert.equal((await book('1', form, '', 'cancel')).problem, undefined);
+  assert.equal(texts.length, 1);
+});
+
+test('a customer message that comes during the work stops the confirmation, and still waits for an answer', async () => {
+  const arrivals: Record<string, () => void> = {
+    jobCreate: () => { thread = [wrote('cancel')]; }, // only in Thumbtack
+    visitCreate: () => saveLead({ messages: [{ ...saved('cancel'), text: 'Sorry' }] }), // the event about it came
+    status: () => { thread = [wrote('cancel')]; },
+  };
+  for (const message of [TEXT, '']) {
+    for (const [step, arrive] of Object.entries(arrivals)) {
+      [jobs, visits, thread, texts] = [[], [], [], []];
+      saveLead({ booking: undefined, status: 'open', messages: [], answeredAt: '', statusAt: undefined });
+      later(1);
+      on = { [step]: () => { arrive(); later(1); } };
+      const { lead, problem } = await book('1', { ...form, message });
+      assert.equal(problem, NEWS_LATE, step);
+      assert.deepEqual([texts, lead.status, lead.booking!.message, needsReply(lead)], [[], 'booked', undefined, true], step);
+      assert.deepEqual(readLead(), JSON.parse(JSON.stringify(lead)));
+    }
+  }
+});
+
+test('a booking without news is out of the ones to answer', async () => {
+  for (const message of [TEXT, '']) {
+    [jobs, visits] = [[], []];
+    saveLead({ booking: undefined, status: 'open', messages: [saved('yes')], answeredAt: '' });
+    assert.equal(needsReply((await book('1', { ...form, message }, '', 'yes')).lead), false);
+  }
+});
+
+test('when the chat cannot be read before the confirmation it is not sent', async () => {
+  saveLead({ messages: [saved('yes')] });
+  on.visitCreate = () => { trouble = { thread: 'down' }; };
+  const { lead, problem } = await book('1', form, '', 'yes');
+  assert.match(problem!, /^Визит записан, но не удалось перечитать чат\. .*503\. Подтверждение не отправлено/);
+  assert.deepEqual([texts, lead.status, lead.booking!.message, needsReply(lead)], [[], 'booked', undefined, true]);
+});
+
+test('pressing "Продолжить" looks at the chat again', async () => {
+  trouble = { visitCreate: 'refuse' };
+  await book('1', form);
+  trouble = {};
+  thread = [wrote('cancel')];
+  assert.equal((await again()).problem, NEWS);
+  assert.deepEqual([calls, visits], [[], []]);
+
+  // The visit was made without an answer, or the site stopped after it: only the status is left.
+  for (const lost of [true, false]) {
+    [jobs, visits, thread, texts] = [[], [], [], []];
+    saveLead({ booking: undefined, status: 'open', messages: [], answeredAt: '' });
+    if (lost) {
+      trouble = { visitCreate: 'lost' };
+      await book('1', form);
+      trouble = {};
+    } else await crashAfterVisit();
+    thread = [wrote('cancel')];
+    const { lead, problem } = await again();
+    assert.equal(problem, NEWS_LATE);
+    assert.deepEqual([calls, texts, lead.status, needsReply(lead)], [['status'], [], 'booked', true]);
+  }
+});
+
+test('a message that names another day or time is refused before anything is created', async () => {
+  const moved = { ...form, start: '2026-12-29T14:00', end: '2026-12-29T16:00' };
+  assert.equal((await book('1', moved)).problem, OTHER_TIME);
+  assert.deepEqual([calls, readLead().booking], [[], undefined]);
+  await crashAfterVisit();
+  assert.equal((await again({ message: 'See you at 3 PM!' })).problem, OTHER_TIME);
+  assert.deepEqual([calls, texts, readLead().status], [[], [], 'open']);
+  assert.equal((await again({ message: 'All set, thank you!' })).problem, undefined);
+});
+
+test('a visit added by hand after a refusal is used, not doubled', async () => {
+  trouble = { visitCreate: 'refuse' };
+  await book('1', form);
+  trouble = {};
+  visits.push({ id: 'by-hand', createdAt: now(), jobId: 'job-1', startAt: '2026-12-29T15:00:00Z', endAt: '2026-12-29T17:00:00Z' });
+  assert.match((await again({ start: '2026-12-30T10:00', end: '2026-12-30T12:00', message: '' })).problem!, /уже создан в Jobber на 29 дек\./);
+  assert.deepEqual(calls, []);
+  assert.equal((await again()).problem, undefined);
+  assert.deepEqual([calls, visits.length, bookingNow().visitId], [['status', 'message'], 1, 'by-hand']);
+});
+
+test('an error next to data is told apart from silence, and its outcome is looked for too', async () => {
+  trouble = { jobCreate: 'failed' };
+  assert.equal((await book('1', form)).problem, FAILED);
+  assert.equal(bookingNow().pending, 'job');
+  assert.deepEqual(log.mock.calls.map((c) => c.arguments), [['Jobber API BookingJobCreate: 200 INTERNAL jobCreate.0']]);
+  trouble = {};
+  assert.equal((await again()).problem, undefined);
+  assert.equal(jobs.length, 1);
+});
+
+test('no confirmation goes out for a start that has passed', async () => {
+  const early = { ...form, start: '2026-12-26T10:00', end: '2026-12-26T12:30', message: 'See you soon!' };
+  const { warning } = await book('1', early);
+  assert.equal(warning, 'Это время уже прошло.');
+  assert.deepEqual(calls, []);
+  const { lead, problem } = await book('1', early, warning);
+  assert.equal(problem, 'Время визита уже прошло, подтверждение не отправлено.');
+  assert.deepEqual([lead.status, visits.length, texts], ['booked', 1, []]);
+});
+
+test('a new client whose phone Jobber already has is not created', async () => {
+  const HAS_CLIENT = 'В Jobber уже есть клиент с этим телефоном. Выберите его заявку или запишите визит в Jobber.';
+  assert.equal((await book('1', { ...newClient, phone: '2125550101' })).problem, HAS_CLIENT);
+  assert.deepEqual([calls, readLead().booking], [[], undefined]);
+  trouble = { BookingPhones: 'down' };
+  assert.match((await book('1', newClient)).problem!, /ничего нового не создано/);
+  trouble = {};
+  queries = [];
+  assert.equal((await book('1', { ...newClient, phone: '' })).problem, undefined);
+  assert.ok(!queries.includes('BookingPhones'));
 });
 
 test('each step is written down before and after it, and a message coming meanwhile is kept', async () => {
@@ -686,7 +833,7 @@ test('each step is written down before and after it, and a message coming meanwh
   on.message = () => { seen.push(readLead().booking?.message); };
   on.jobCreate = () => {
     seen.push(readLead().booking?.pending);
-    saveLead({ messages: [{ id: 'in', from: 'customer', text: 'Thanks', sentAt: now(), attachments: [] }] });
+    saveLead({ messages: [{ id: 'in', from: 'business', text: 'One moment', sentAt: now(), attachments: [] }] });
   };
   const { lead } = await book('1', form);
   assert.deepEqual(seen, ['client', 'property', 'job', 'visit', 'sending']);
@@ -755,7 +902,8 @@ test('while an automatic reply is leaving, the booking waits', async () => {
 
 test('nothing about the customer is logged', async () => {
   for (const step of [...STEPS, 'message', 'status', 'BookingUser']) {
-    for (const wrong of ['refuse', 'lost', 'down'] as const) {
+    for (const wrong of ['refuse', 'lost', 'down', 'failed'] as const) {
+      clients = clients.slice(0, 1);
       saveLead({ booking: undefined, status: 'open', messages: [] });
       trouble = { [step]: wrong };
       await book('1', newClient);

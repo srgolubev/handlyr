@@ -40,6 +40,8 @@ const THEIR_TIME = `While you ask about the job, don't mention a day or time; wh
 const DRAFT_TIMES = `${FREE_TIMES} When a visit is the natural next step, offer some of them. ${OFFERING} When you repeat any other time the customer named, say that you still need to confirm your schedule.`;
 const AUTO_TIMES = `${FREE_TIMES} Offer times only when the job is completely clear: nothing that changes price, scope or feasibility is left to ask, no photo is needed, and a visit is the next step. Only then, or when the customer agrees to a listed time, set "job_clear" to true. Otherwise ask the one most useful question and offer nothing. A message that offers times asks nothing about the job. ${OFFERING} ${THEIR_TIME}`;
 
+const BOOKED_VISIT = `BOOKED VISIT: "booked_visit" is already scheduled and confirmed with this customer, in New York time. Unlike any other time, you may name it and call it confirmed.`;
+
 /** What stays true for any business, whatever the settings say. */
 const CORE = `You draft replies for the owner of a small service business. Customers write to the owner on Thumbtack. The owner reads every draft, edits it if needed, and sends it.
 
@@ -98,8 +100,9 @@ Name only prices written in the settings, exactly as written there. Don't add th
 const withSettings = (core: string, r: Rules) =>
   [core, ...SECTIONS.filter(([key]) => r[key].trim()).map(([key, title]) => `${title}\n${r[key].trim()}`)].join('\n\n');
 
-/** `calendar`: the lead comes with the owner's free times. */
-export const systemPrompt = (r: Rules, calendar: boolean) => withSettings(`${CORE}\n\n${calendar ? DRAFT_TIMES : NO_CALENDAR}`, r);
+/** `calendar`: the lead comes with the owner's free times. `booked`: it has a visit ahead. */
+export const systemPrompt = (r: Rules, calendar: boolean, booked = false) =>
+  withSettings(`${CORE}\n\n${calendar ? DRAFT_TIMES : NO_CALENDAR}${booked ? `\n${BOOKED_VISIT}` : ''}`, r);
 /** 'off': the owner doesn't let automatic replies offer times. */
 export const autoPrompt = (r: Rules, calendar: boolean | 'off') =>
   withSettings(`${AUTO_CORE}\n\n${HONESTY}\n\n${calendar === 'off' ? NO_CALENDAR : calendar ? AUTO_TIMES : `${NO_CALENDAR} ${THEIR_TIME}`}`, r);

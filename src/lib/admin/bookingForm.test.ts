@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 import {
-  bookingErrors, confirmation, endFrom, endOn, matchRequests, parseBooking, readForm, type BookingForm, type JobberRequest,
+  bookingErrors, confirmation, endFrom, endOn, followVisit, matchRequests, parseBooking, readForm, type BookingForm, type JobberRequest,
 } from './bookingForm';
 import { isBookable, type Booking, type Lead } from './leads';
 
@@ -122,6 +122,19 @@ test('the confirmation names the day and hour in both languages', () => {
   assert.match(confirmation('Alex', '2026-12-29T16:00').ru, /Alex.*вторник, 29 декабря.*16:00/);
   assert.match(confirmation('', '2026-12-29T09:30').en, /^Hi, you're confirmed for Tuesday, December 29 at 9:30 AM\./);
   assert.deepEqual(confirmation('Alex', ''), { en: '', ru: '' });
+});
+
+test('an edited message follows the name and start, or needs another look', () => {
+  const was = { name: 'Alex', start: '2026-12-29T10:00' };
+  const later = { ...was, start: '2026-12-29T14:00' };
+  const text = (name: string, start: string) => `${confirmation(name, start).en} Parking is $5 $& free.`;
+  assert.equal(followVisit(text(was.name, was.start), was, later), text('Alex', later.start));
+  assert.equal(followVisit(text(was.name, was.start), was, { ...later, name: 'Robin $&' }), text('Robin $&', later.start));
+  assert.equal(followVisit('See you at 10!', was, was), 'See you at 10!');
+  assert.equal(followVisit('See you at 10!', was, later), null);
+  assert.equal(followVisit('See you at 10!', was, { ...was, name: 'Robin' }), null);
+  assert.equal(followVisit('Written before the time', { name: 'Alex', start: '' }, was), null);
+  assert.equal(followVisit(text(was.name, was.start), was, { ...was, start: '' }), null);
 });
 
 test('only an open or booked lead with something left to do can be booked', () => {

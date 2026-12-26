@@ -10,7 +10,7 @@ import { extractBooking, type Extracted } from './draft';
 import { JobberError, jobber } from './jobberApi';
 import type { Lead } from './leads';
 import { readSchedule } from './scheduleStore';
-import { fits, nyDate, nyMoment, nyTime } from './slots';
+import { fits, inHours, nyDate, nyMoment, nyTime } from './slots';
 import { drivesFor } from './travel';
 
 // Fills the booking form. Only reads: nothing changes in Jobber and nothing is sent.
@@ -77,17 +77,20 @@ export async function checkTime(f: BookingForm): Promise<string> {
   const errors = bookingErrors(f);
   if (errors.start || errors.end) return '';
   const [start, end] = [nyMoment(f.start)!, nyMoment(f.end)!];
+  const found = start <= Date.now() ? ['Это время уже прошло.'] : [];
   try {
     const schedule = await readSchedule();
+    if (!inHours({ start, end }, schedule, f.zip)) found.push('Время вне ваших рабочих часов.');
     const busy = await readBusy(nyTime(nyDate(start), 0), nyTime(nyDate(end - 1), DAY_MINUTES));
     const place = addressOf({ street1: f.street, city: f.city, province: f.state, postalCode: f.zip });
     // Drives are looked up by these very objects, so fits gets the same ones.
     const drive = await drivesFor(busy, place, schedule.unknownTravel, Date.now());
-    return { ok: '', overlap: 'Пересекается с другим визитом', travel: 'Мало времени на дорогу' }[fits({ start, end }, busy, schedule, drive)];
+    found.push({ ok: '', overlap: 'Пересекается с другим визитом', travel: 'Мало времени на дорогу' }[fits({ start, end }, busy, schedule, drive)]);
   } catch (e) {
     logFailure('calendar not read', e);
-    return 'Не удалось проверить расписание Jobber.';
+    found.push('Не удалось проверить расписание Jobber.');
   }
+  return found.filter(Boolean).join(' ');
 }
 
 const PLACE = ['street', 'apt', 'city', 'state', 'zip'] as const;

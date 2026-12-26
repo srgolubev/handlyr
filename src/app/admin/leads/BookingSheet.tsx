@@ -5,9 +5,10 @@ import { flushSync } from 'react-dom';
 import type { Booked } from '@/lib/admin/booking';
 import type { BookingDraft } from '@/lib/admin/bookingDraft';
 import {
-  bookingErrors, confirmation, endFrom, endOn, firstNameOf, fixedFields, isFixed, isPast, LIMITS, mayHavePassed, parseBooking, type BookingForm,
+  bookingErrors, confirmation, endFrom, endOn, firstNameOf, fixedFields, followVisit, isFixed, isPast, LIMITS, mayHavePassed, parseBooking,
+  type About, type BookingForm,
 } from '@/lib/admin/bookingForm';
-import { isBookable, type Lead } from '@/lib/admin/leads';
+import { isBookable, lastFromCustomer, type Lead } from '@/lib/admin/leads';
 import { call } from '../api';
 import Sheet from '../Sheet';
 import { when } from './format';
@@ -22,8 +23,8 @@ const lastDigits = ([phone = '']: string[]) => phone && `…${phone.replace(/\D/
 
 const urlOf = (leadId: string) => `/api/admin/leads/${leadId}/booking/draft`;
 
-/** `seen` is the warning about the time that the owner has read. */
-export type OnBook = (id: string, form: BookingForm, seen: string) => Promise<Booked>;
+/** `seen` is the warning about the time that the owner has read, `read` the customer's last message when the form was opened. */
+export type OnBook = (id: string, form: BookingForm, seen: string, read: string) => Promise<Booked>;
 
 /** The form for scheduling a lead in Jobber. Closing it asks first when something was changed. */
 export default function BookingSheet({ lead, open, onBook, onClose }: { lead: Lead; open: boolean; onBook: OnBook; onClose: () => void }) {
@@ -55,10 +56,10 @@ export default function BookingSheet({ lead, open, onBook, onClose }: { lead: Le
   }
 
   /** Ends with the sheet closed, or with what the form has to show. */
-  async function book(form: BookingForm, seen: string): Promise<Booked> {
+  async function book(form: BookingForm, seen: string, read: string): Promise<Booked> {
     saving.current = true;
     try {
-      const result = await onBook(lead.id, form, seen);
+      const result = await onBook(lead.id, form, seen, read);
       if (JSON.stringify(result.lead.booking?.form) === JSON.stringify(parseBooking(form, lead.booking))) edited.current = false;
       if (result.lead.booking?.visitId && !isBookable(result.lead)) leave();
       return result;
@@ -85,7 +86,7 @@ export default function BookingSheet({ lead, open, onBook, onClose }: { lead: Le
 
 interface Inside {
   lead: Lead;
-  onBook: (form: BookingForm, seen: string) => Promise<Booked>;
+  onBook: (form: BookingForm, seen: string, read: string) => Promise<Booked>;
   onEdit: () => void;
 }
 
@@ -93,6 +94,8 @@ function Loading({ lead, onBook, onEdit }: Inside) {
   const [draft, setDraft] = useState<BookingDraft | null>(null);
   const [error, setError] = useState('');
   const started = useRef(false);
+  // As the chat stood when the form was opened: later messages show up behind it unread.
+  const [read] = useState(() => lastFromCustomer(lead));
 
   const load = useCallback(() => {
     call<BookingDraft>(urlOf(lead.id), 'POST').then(setDraft, (err: Error) => setError(err.message));
@@ -104,7 +107,7 @@ function Loading({ lead, onBook, onEdit }: Inside) {
     load();
   }, [load]);
 
-  if (draft) return <Fields lead={lead} draft={draft} onBook={onBook} onEdit={onEdit} />;
+  if (draft) return <Fields lead={lead} draft={draft} onBook={(form, seen) => onBook(form, seen, read)} onEdit={onEdit} />;
   if (!error) return <p role="status" className="py-6 text-sm text-neutral-600">{lead.booking ? 'Открываю форму…' : 'ИИ заполняет форму…'}</p>;
   return (
     <div role="alert" className="py-4 text-sm text-error">
@@ -116,7 +119,12 @@ function Loading({ lead, onBook, onEdit }: Inside) {
 
 type Typed = Omit<BookingForm, 'start' | 'end' | 'requestId' | 'message'> & { date: string; from: string };
 
-function Fields({ lead, draft, onBook, onEdit }: Inside & { draft: BookingDraft }) {
+interface FieldsProps extends Omit<Inside, 'onBook'> {
+  draft: BookingDraft;
+  onBook: (form: BookingForm, seen: string) => Promise<Booked>;
+}
+
+function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
   const [typed, setTyped] = useState<Typed>(() => {
     const { name, phone, street, apt, city, state, zip, start, title, notes } = draft.form;
     return { name, phone, street, apt, city, state, zip, title, notes, date: start.slice(0, 10), from: start.slice(11) };
@@ -126,9 +134,11 @@ function Fields({ lead, draft, onBook, onEdit }: Inside & { draft: BookingDraft 
     const { start, end } = draft.form;
     return end === endFrom(start, draft.duration) ? null : end.slice(11);
   });
-  const [ownMessage, setOwnMessage] = useState(() => {
-    const { name, start, message } = draft.form;
-    return message === confirmation(firstNameOf(name), start).en ? null : message;
+  // Null while it's the generated one. `about` is the name and start its text was last right for.
+  const [own, setOwn] = useState<{ text: string; about: About } | null>(() => {
+    const { start, message } = draft.form;
+    const name = firstNameOf(draft.form.name);
+    return message === confirmation(name, start).en ? null : { text: message, about: { name, start } };
   });
   const [requestId, setRequestId] = useState(draft.form.requestId);
   /** Fields the owner has left. Only their errors are shown. */
@@ -145,10 +155,15 @@ function Fields({ lead, draft, onBook, onEdit }: Inside & { draft: BookingDraft 
   const to = ownTo ?? usualEnd.slice(11);
   const end = ownTo === null ? usualEnd : endOn(start, ownTo);
   const { date, from, ...texts } = typed;
-  const written = confirmation(firstNameOf(typed.name), start);
-  const form: BookingForm = { ...texts, start, end, requestId, message: ownMessage ?? written.en };
+  const about: About = { name: firstNameOf(typed.name), start };
+  const written = confirmation(about.name, start);
+  const followed = own && followVisit(own.text, own.about, about);
+  const form: BookingForm = { ...texts, start, end, requestId, message: own ? followed ?? own.text : written.en };
 
   const problems = bookingErrors(form, lead.booking);
+  if (own?.text.trim() && followed === null && !problems.start) {
+    problems.message = `${own.about.start === start ? 'Имя изменилось' : 'Время изменилось'}. Проверьте сообщение клиенту.`;
+  }
   const tooLate = isPast(date) && !mayHavePassed(start, lead.booking);
   const errors: Record<string, string | false | undefined> = {
     ...problems,
@@ -283,12 +298,16 @@ function Fields({ lead, draft, onBook, onEdit }: Inside & { draft: BookingDraft 
             Сообщение клиенту
             <textarea
               rows={3} {...field('message')} maxLength={LIMITS.message} value={form.message}
-              placeholder={ownMessage === null ? 'Появится, когда укажете дату и время' : ''}
-              onChange={(e) => { onEdit(); setOwnMessage(e.target.value); }}
+              placeholder={own === null ? 'Появится, когда укажете дату и время' : ''}
+              onChange={(e) => { onEdit(); setOwn({ text: e.target.value, about: own && problems.start ? own.about : about }); }}
             />
           </label>
-          {ownMessage === null && written.ru && <p className="mt-2 border-l-3 border-primary-600 pl-3 text-sm text-neutral-600"><b className="block text-[13px] text-primary-700">По-русски</b>{written.ru}</p>}
-          {ownMessage !== null && !ownMessage.trim() && <p className="mt-1 text-sm text-neutral-600">Пустое сообщение не отправится.</p>}
+          {error('message')}
+          {left.has('message') && problems.message && (
+            <button type="button" onClick={() => { onEdit(); setOwn({ text: form.message, about }); }} className="min-h-11 text-sm font-semibold text-primary-700">Сообщение верное</button>
+          )}
+          {own === null && written.ru && <p className="mt-2 border-l-3 border-primary-600 pl-3 text-sm text-neutral-600"><b className="block text-[13px] text-primary-700">По-русски</b>{written.ru}</p>}
+          {own !== null && !own.text.trim() && <p className="mt-1 text-sm text-neutral-600">Пустое сообщение не отправится.</p>}
         </div>
         <p role="alert" className="text-sm font-medium text-error">{(!note.what || note.what === toCheck) && note.text}</p>
         <button ref={button} className="btn btn-md w-full bg-primary-700 text-white disabled:opacity-50">

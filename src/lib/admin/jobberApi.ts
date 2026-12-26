@@ -20,18 +20,22 @@ interface Tokens {
   refresh: string;
   /** Milliseconds. */
   expiresAt: number;
+  /** Jobber took the access back. A new sign-in is needed. */
+  ended?: boolean;
 }
 const noTokens = (): Tokens => ({ access: '', refresh: '', expiresAt: 0 });
 const file = jsonFile<Tokens>('jobber-tokens.json', noTokens);
 
 export const jobberReady = async () => hasKeys() && (await file.read()).refresh !== '';
+export const jobberEnded = async () => hasKeys() && (await file.read()).ended === true;
 
 /**
  * The message is for the owner, in Russian. `status` is Jobber's answer, 0 when there was none.
  * `unknown` means the request left and may have been carried out. Without it, it surely wasn't.
+ * `details` are codes and field names, safe to log.
  */
 export class JobberError extends Error {
-  constructor(message: string, readonly status = 0, readonly oauthError = '', readonly unknown = false) {
+  constructor(message: string, readonly status = 0, readonly oauthError = '', readonly unknown = false, readonly details = '') {
     super(message);
   }
 }
@@ -125,7 +129,7 @@ function accessToken(stale = ''): Promise<string> {
       // Anything else, such as wrong keys, leaves tokens that may still be good.
       // `invalid_grant` means the grant itself is gone, not just this attempt.
       if (e instanceof JobberError && e.oauthError === 'invalid_grant') {
-        await file.write(noTokens());
+        await file.write({ ...noTokens(), ended: true });
         throw new JobberError('Доступ к Jobber закончился. Войдите в Jobber заново', e.status, e.oauthError);
       }
       throw e;
@@ -147,8 +151,13 @@ function within<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 
 interface Answer {
   data?: Record<string, unknown>;
-  errors?: { extensions?: { code?: string } }[];
+  errors?: Problem[];
 }
+interface Problem { path?: unknown; extensions?: { code?: unknown } }
+
+/** What may be logged of errors: codes and paths, never a message or anything that could be somebody's text. */
+const detailsOf = (problems: Problem[]) => problems.slice(0, 5).flatMap(({ path, extensions }) =>
+  [extensions?.code, Array.isArray(path) && path.join('.')].filter((v) => typeof v === 'string' && /^[\w.]{1,100}$/.test(v))).join(' ');
 
 /**
  * Runs a query or mutation. `timeout` covers the whole call, sign-in refresh included.
@@ -160,7 +169,8 @@ export async function jobber<T>(query: string, variables: object = {}, timeout =
   } catch (e) {
     const operation = /^\s*(query|mutation)\b\s*(\w*)/.exec(query);
     const status = e instanceof JobberError ? e.status : 0;
-    console.error(`Jobber API ${operation?.[2] || operation?.[1] || 'query'}: ${status}`);
+    const details = e instanceof JobberError && e.details ? ` ${e.details}` : '';
+    console.error(`Jobber API ${operation?.[2] || operation?.[1] || 'query'}: ${status}${details}`);
     throw e;
   }
 }
@@ -185,8 +195,8 @@ async function call<T>(query: string, variables: object, timeout: number): Promi
 
   // With "data" next to its errors a request was run, at least in part. A 5xx may come from a proxy in between.
   const ran = res.status >= 500 || (res.ok && answer?.data !== undefined);
-  const fail = (message: string, status = res.status, unknown = false): never => {
-    throw new JobberError(message, status, '', unknown);
+  const fail = (message: string, status = res.status, unknown = false, problems = answer?.errors ?? []): never => {
+    throw new JobberError(message, status, '', unknown, detailsOf(problems));
   };
   const busy = 'Jobber просит подождать. Попробуйте через минуту';
   if (res.status === 429 || answer?.errors?.some((e) => e.extensions?.code === 'THROTTLED')) fail(busy, 429);
@@ -194,7 +204,7 @@ async function call<T>(query: string, variables: object, timeout: number): Promi
   if (!res.ok || answer?.errors?.length || !answer?.data) fail(res.ok ? 'Jobber вернул ошибку' : `Jobber вернул ошибку ${res.status}`, res.status, ran);
 
   const data = answer!.data!;
-  const refused = Object.values(data).flatMap((field) => (field as { userErrors?: { message: string }[] } | null)?.userErrors ?? []);
-  if (refused.length) fail(`Jobber не принял данные: ${refused.map((e) => e.message).join('; ').slice(0, 300)}`);
+  const refused = Object.values(data).flatMap((field) => (field as { userErrors?: (Problem & { message: string })[] } | null)?.userErrors ?? []);
+  if (refused.length) fail(`Jobber не принял данные: ${refused.map((e) => e.message).join('; ').slice(0, 300)}`, res.status, false, refused);
   return data as T;
 }

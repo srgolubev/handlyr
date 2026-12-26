@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, mock, test } from 'node:test';
+import { jar } from '../../../scripts/testCookies';
 import type { Lead } from './leads';
 import { DEFAULT_MODEL } from './aiModels';
 import { emptyRules } from './rules';
@@ -14,6 +15,7 @@ import type { Slot } from './slots';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'replies-'));
 Object.assign(process.env, {
+  ADMIN_PASSWORD_HASH: `${'0'.repeat(32)}:${'0'.repeat(128)}`,
   ADMIN_DATA_DIR: dir, ANTHROPIC_API_KEY: 'test-key', THUMBTACK_CLIENT_ID: 'test-id', THUMBTACK_CLIENT_SECRET: 'test-secret',
   JOBBER_CLIENT_ID: 'test-id', JOBBER_CLIENT_SECRET: 'test-secret', JOBBER_API_VERSION: '2000-01-01',
 });
@@ -247,6 +249,38 @@ test('trial mode reads the calendar once and sends nothing', async () => {
   save('thumbtack.json', { leads: [{ ...savedLead(), trial: undefined }], reviews: [], lastEventAt: '' });
   await tryFirstReply('production', '1');
   assert.equal(savedLead().trial?.silent, FLAW);
+});
+
+test('a draft knows the booked visit, automatic replies do not', async () => {
+  const booking = { at: now(), visitId: 'visit', start: '2026-12-29T15:00:00.000Z', end: '2026-12-29T17:00:00.000Z' };
+  const draft = (change: Partial<Lead>) => draftReply({ ...savedLead(), ...change }, emptyRules(), DEFAULT_MODEL, '', '', []);
+  answer = { ...PLAIN, reply: 'You\'re confirmed for Tuesday, December 29 at 10 AM.' };
+  assert.equal((await draft({ status: 'booked', booking })).warning, undefined);
+  assert.match(question.text, /"booked_visit": \{\s*"day": "Tuesday, December 29",\s*"start": "10:00.AM",\s*"end": "12:00.PM"\s*\}/);
+  assert.match(question.system, /"booked_visit" is/);
+  // Not booked any more, already over, or no visit at all.
+  for (const change of [{ status: 'open' as const, booking }, { status: 'booked' as const, booking: { ...booking, start: '2026-12-25T15:00:00.000Z', end: '2026-12-25T17:00:00.000Z' } }, { status: 'booked' as const }]) {
+    assert.ok((await draft(change)).warning);
+    assert.doesNotMatch(question.system + question.text, /booked_visit/);
+  }
+});
+
+test('a draft says that times are missing, also after the Jobber sign-in ended', async () => {
+  const { startSession } = await import('./auth');
+  const { POST } = await import('../../app/api/admin/leads/[id]/draft/route');
+  jar.clear();
+  await startSession();
+  answer = PLAIN;
+  const noSchedule = async () => {
+    const req = new Request('http://localhost/api/admin/leads/1/draft', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    return (await (await POST(req, { params: Promise.resolve({ id: '1' }) })).json()).noSchedule;
+  };
+  calendars = [[], null];
+  assert.deepEqual([await noSchedule(), await noSchedule()], [undefined, true]);
+  save('jobber-tokens.json', { access: '', refresh: '', expiresAt: 0, ended: true });
+  assert.deepEqual([await noSchedule(), await noSchedule()], [true, true]);
+  save('jobber-tokens.json', { access: '', refresh: '', expiresAt: 0 }); // never signed in
+  assert.equal(await noSchedule(), undefined);
 });
 
 test('a draft with a flaw is kept, with a warning', async () => {

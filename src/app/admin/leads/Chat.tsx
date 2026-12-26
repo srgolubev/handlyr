@@ -59,7 +59,7 @@ function Text({ text, ru, light = false }: { text: string; ru?: string; light?: 
   );
 }
 
-export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete, onTranslate, api, onBook }: {
+export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete, onTranslate, api, onBook, jobberEnded }: {
   lead: Lead;
   statusLabel: string;
   onBack: () => void;
@@ -80,6 +80,8 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
   };
   /** Present when Jobber is connected and these are real customers. */
   onBook?: OnBook;
+  /** Jobber took the access back, so nothing can be booked until a new sign-in. */
+  jobberEnded: boolean;
 }) {
   const [sheet, setSheet] = useState<'' | 'menu' | 'delete' | 'refuse'>('');
   const [booking, setBooking] = useState(false);
@@ -207,9 +209,12 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
   const close = () => setSheet('');
   const change = (fields: LeadChange) => run(async () => { await onUpdate(l.id, fields); close(); });
   const thumbtack = `https://www.thumbtack.com/pro-inbox/messages/${encodeURIComponent(l.id)}`;
-  const canBook = Boolean(onBook) && isBookable(l);
+  const bookable = isBookable(l);
+  const canBook = Boolean(onBook) && bookable;
+  const signInAgain = jobberEnded && bookable;
+  const unfinished = Boolean(l.booking) && bookable;
   const visit = l.booking?.visitId ? l.booking : null;
-  const unconfirmed = !canBook && (l.status === 'open' || l.status === 'booked') ? confirmationProblem(l) : '';
+  const unconfirmed = !bookable && (l.status === 'open' || l.status === 'booked') ? confirmationProblem(l) : '';
   const aiReady = Boolean(api?.onSuggest && profile && api.ready[profile]);
 
   return (
@@ -226,7 +231,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
         )}
         <button onClick={() => setSheet('menu')} aria-label="Действия с заявкой" className={`${ROUND} text-primary-700 hover:bg-neutral-100`}><Icon name="more" /></button>
       </header>
-      {(l.address || l.times.length > 0 || canBook || visit) && (
+      {(l.address || l.times.length > 0 || canBook || signInAgain || unfinished || visit) && (
         <div className="flex shrink-0 flex-wrap items-center gap-x-4 border-b border-neutral-200 bg-white px-4 py-2 text-[13px]">
           {(l.address || l.times.length > 0) && (
             <div className="min-w-56 flex-1">
@@ -239,16 +244,21 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
           {visit && (
             <div className="min-w-56 flex-1">
               <div className="flex flex-wrap items-center gap-x-3">
-                <p className="font-semibold text-primary-800">Визит{visit.start && `: ${when(visit.start)}`}{visit.end && `–${clock(visit.end)}`}</p>
+                <p className="font-semibold text-primary-800">{visit.start ? `Записан на ${when(visit.start)}` : 'Визит записан'}{visit.end && `–${clock(visit.end)}`}</p>
                 {visit.jobUrl && <a href={visit.jobUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-700">Открыть в Jobber</a>}
               </div>
               {unconfirmed && <p className="font-medium text-error">{unconfirmed}</p>}
             </div>
           )}
-          {canBook && (
-            <div className="flex items-center gap-3">
-              {l.booking && <p>{visit ? 'Клиенту визит ещё не подтверждён.' : 'Запись в Jobber не закончена.'}</p>}
-              <button onClick={() => setBooking(true)} className="min-h-11 text-sm font-semibold text-primary-700">{l.booking ? 'Продолжить' : 'Запланировать в Jobber'}</button>
+          {(canBook || signInAgain || unfinished) && (
+            <div className="flex flex-wrap items-center gap-x-3">
+              {unfinished && <p>{visit ? 'Клиенту визит ещё не подтверждён.' : 'Запись в Jobber не закончена.'}</p>}
+              {canBook && <button onClick={() => setBooking(true)} className="min-h-11 text-sm font-semibold text-primary-700">{l.booking ? 'Продолжить' : 'Запланировать в Jobber'}</button>}
+              {signInAgain && (
+                <p className="font-medium text-error">
+                  Вход в Jobber закончился. <a href="/admin/settings#jobber" className="inline-flex min-h-11 items-center text-primary-700 underline underline-offset-4">Войдите в Jobber заново</a>
+                </p>
+              )}
             </div>
           )}
         </div>

@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { isSignedIn } from '@/lib/admin/auth';
 import { isConnected, readLeads, WEBHOOK_USER } from '@/lib/admin/leadStore';
 import { canAsk, readChoice } from '@/lib/admin/ai';
-import { jobberReady } from '@/lib/admin/jobberApi';
+import { jobberEnded, jobberReady } from '@/lib/admin/jobberApi';
 import { isReady } from '@/lib/admin/rules';
 import { readSettings } from '@/lib/admin/settingsStore';
 import { hasKeys, isAuthorized, webhookUrl } from '@/lib/admin/thumbtackApi';
@@ -33,7 +33,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
             key={env} env={env} initial={await readLeads(env)}
             connected={await isConnected(env)} webhookUser={WEBHOOK_USER} webhookUrl={webhookUrl(env)}
             hasKeys={hasKeys(env)} authorized={await isAuthorized(env)} canDraft={canAsk(ai.replies)} canTranslate={canAsk(ai.translations)} ready={{ handlyr: isReady(settings.handlyr.current), computer: isReady(settings.computer.current) }}
-            jobber={env === 'production' && (await jobberReady())} result={typeof query.api === 'string' ? query.api : ''}
+            jobber={env === 'production' && (await jobberReady())} jobberEnded={env === 'production' && (await jobberEnded())} result={typeof query.api === 'string' ? query.api : ''}
           />
         </AdminShell>
       ) : (

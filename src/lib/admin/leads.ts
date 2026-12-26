@@ -122,6 +122,9 @@ export interface Lead {
   booking?: Booking;
 }
 
+/** The customer's newest message, empty when there is none. */
+export const lastFromCustomer = (l: Lead): string => l.messages.findLast((m) => m.from === 'customer')?.id ?? '';
+
 /** Whether a visit can still be scheduled in Jobber, or one is there and the status and message are left to do. */
 export const isBookable = (l: Lead) => (l.booking?.visitId
   ? l.status === 'open' && !l.booking.message
