@@ -56,7 +56,7 @@ test('asks for bad-traffic driving time in both directions, rounded up', async (
   assert.equal(sent[0].init.method, 'POST');
   const headers = new Headers(sent[0].init.headers);
   assert.equal(headers.get('x-goog-api-key'), 'test-key');
-  assert.equal(headers.get('x-goog-fieldmask'), 'routes.duration');
+  assert.equal(headers.get('x-goog-fieldmask'), 'routes.duration,fallbackInfo');
   assert.equal(headers.get('content-type'), 'application/json');
   const common = { travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE_OPTIMAL', trafficModel: 'PESSIMISTIC' };
   assert.deepEqual(sent.map((r) => r.body), [
@@ -213,4 +213,43 @@ test('the cache holds a limited number of answers', async () => {
   assert.equal(sent.length, 0);
   await drivesFor([many[0]], lead, 60, now);
   assert.equal(sent.length, 2);
+});
+
+test('a fallback route counts as unknown and is asked again', async () => {
+  const v = visit();
+  const lead = address();
+  google = () => Response.json({
+    routes: [{ duration: '600s' }],
+    fallbackInfo: { routingMode: 'FALLBACK_TRAFFIC_UNAWARE', reason: 'SERVER_ERROR' },
+  });
+  const drive = await drivesFor([v], lead, 60, now);
+  assert.equal(drive(v, 'to'), 60);
+  assert.equal(drive(v, 'from'), 60);
+  assert.deepEqual(log.mock.calls.map((c) => c.arguments), Array(2).fill(['Google Routes: fallback route ignored']));
+  sent = [];
+  google = () => answer('600s');
+  assert.equal((await drivesFor([v], lead, 60, now))(v, 'to'), 10);
+  assert.equal(sent.length, 2);
+});
+
+test('within one ZIP code the drive is unknown', async () => {
+  const same = visit(24, '11375');
+  const plusFour = visit(48, '11375-1234');
+  const drive = await drivesFor([same, plusFour], ' 11375 ', 60, now);
+  assert.equal(drive(same, 'to'), 60);
+  assert.equal(drive(plusFour, 'from'), 60);
+  assert.equal(sent.length, 0);
+});
+
+test('every loaded copy of the module shares the cache', async () => {
+  const v = visit();
+  const lead = address();
+  await drivesFor([v], lead, 60, now);
+  sent = [];
+  delete require.cache[require.resolve('./travel')];
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- import() would hand back the first copy
+  const copy = require('./travel') as typeof import('./travel');
+  assert.notEqual(copy.drivesFor, drivesFor);
+  assert.equal((await copy.drivesFor([v], lead, 60, now))(v, 'to'), 41);
+  assert.equal(sent.length, 0);
 });

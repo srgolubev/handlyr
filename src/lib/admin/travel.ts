@@ -16,7 +16,9 @@ const DAY = 24 * HOUR;
 interface Usage { month: string; requests: number }
 const usage = jsonFile<Usage>('travel-usage.json', () => ({ month: '', requests: 0 }));
 
-const cache = new Map<string, { minutes: number; until: number }>();
+// Shared through globalThis for the same reason as the queues in jsonFile.
+const shared = globalThis as typeof globalThis & { __adminDrives?: Map<string, { minutes: number; until: number }> };
+const cache = (shared.__adminDrives ??= new Map());
 
 type Way = Parameters<Drive>[1];
 interface Trip {
@@ -27,10 +29,10 @@ interface Trip {
   visits: [Busy, Way][];
 }
 
-const addressOf = (place = '') => {
-  const text = place.trim();
-  return /^\d{5}(-\d{4})?$/.test(text) ? `${text}, USA` : text;
-};
+/** The five digits of a place that is only a ZIP code. */
+const zipOf = (place = '') => /^(\d{5})(-\d{4})?$/.exec(place.trim())?.[1];
+
+const addressOf = (place = '') => (zipOf(place) ? `${place.trim()}, USA` : place.trim());
 
 /** Counts requests before they are sent. Returns how many of `wanted` the month still allows. */
 function reserve(wanted: number, now: number): Promise<number> {
@@ -50,7 +52,7 @@ async function ask(trip: Trip, key: string, signal: AbortSignal): Promise<number
   try {
     const res = await fetch(API, {
       method: 'POST',
-      headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'routes.duration', 'Content-Type': 'application/json' },
+      headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'routes.duration,fallbackInfo', 'Content-Type': 'application/json' },
       body: JSON.stringify({
         origin: { address: trip.origin },
         destination: { address: trip.destination },
@@ -65,7 +67,13 @@ async function ask(trip: Trip, key: string, signal: AbortSignal): Promise<number
     });
     status = res.status;
     if (res.ok) {
-      const duration: unknown = (await res.json())?.routes?.[0]?.duration; // "2430s"
+      const body = await res.json();
+      // A fallback route may ignore traffic, so its time can be far too short.
+      if (body?.fallbackInfo) {
+        console.error('Google Routes: fallback route ignored');
+        return null;
+      }
+      const duration: unknown = body?.routes?.[0]?.duration; // "2430s"
       const seconds = typeof duration === 'string' ? /^(\d+(?:\.\d+)?)s$/.exec(duration)?.[1] : undefined;
       const minutes = Math.ceil(Number(seconds) / 60);
       if (Number.isFinite(minutes)) return minutes;
@@ -90,6 +98,8 @@ export async function drivesFor(busy: Busy[], place: string, unknown: number, no
   for (const visit of busy) {
     const there = addressOf(visit.place);
     if (!lead || !there || visit.allDay) continue;
+    // A ZIP code is an area: from it to itself Google answers about zero.
+    if (zipOf(place) && zipOf(place) === zipOf(visit.place)) continue;
     if (visit.start - now > 7 * DAY || (visit.end < now && nyDate(visit.end) !== today)) continue;
     for (const way of ['from', 'to'] as const) {
       const origin = way === 'from' ? there : lead;
