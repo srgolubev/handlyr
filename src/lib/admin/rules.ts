@@ -15,8 +15,21 @@ export interface SavedRules {
   current: Rules;
   /** The version before the last save. */
   previous?: Rules;
+  /** Trial mode: Claude writes down a reply to each new lead without sending it. */
+  trial?: boolean;
 }
 export type Settings = Record<ProfileId, SavedRules>;
+
+export const TRY_MAX_MESSAGES = 20;
+export const TRY_MAX_TEXT = 2000;
+
+/** Reads rules from a request. Null when a field is missing or too long. */
+export function parseRules(v: unknown): Rules | null {
+  const raw = (typeof v === 'object' && v !== null ? v : {}) as Record<string, unknown>;
+  const fields = RULE_FIELDS.map((f) => [f, raw[f]] as const);
+  if (!fields.every(([, text]) => typeof text === 'string' && text.length <= RULE_MAX)) return null;
+  return Object.fromEntries(fields.map(([f, text]) => [f, (text as string).trim()])) as Rules;
+}
 
 export const emptyRules = (): Rules => ({ how: '', prices: '', notOffered: '', decline: '', facts: '' });
 

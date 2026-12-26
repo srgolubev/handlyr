@@ -12,11 +12,14 @@ const withDefaults = (saved: Partial<Settings>): Settings => ({
 
 export const readSettings = async (): Promise<Settings> => withDefaults(await file.read());
 
-export function saveRules(id: ProfileId, rules: Rules): Promise<SavedRules> {
+function change(id: ProfileId, edit: (now: SavedRules) => SavedRules): Promise<SavedRules> {
   return file.locked(async () => {
     const saved = await file.read();
-    const next: SavedRules = { current: rules, previous: withDefaults(saved)[id].current };
+    const next = edit(withDefaults(saved)[id]);
     await file.write({ ...saved, [id]: next });
     return next;
   });
 }
+
+export const saveRules = (id: ProfileId, rules: Rules) => change(id, (now) => ({ ...now, current: rules, previous: now.current }));
+export const setTrial = (id: ProfileId, trial: boolean) => change(id, (now) => ({ ...now, trial }));

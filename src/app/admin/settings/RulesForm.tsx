@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { isReady, PROFILES, RULE_FIELDS, RULE_MAX, type ProfileId, type Rules, type SavedRules, type Settings } from '@/lib/admin/rules';
 import { call } from '../api';
+import TryOut from './TryOut';
 
 const FIELDS: Record<keyof Rules, { label: string; hint: string; rows: string }> = {
   how: { label: 'Как отвечать клиентам', hint: 'От чьего имени, каким тоном, что спрашивать, чего не писать.', rows: 'min-h-48' },
@@ -22,9 +23,10 @@ export default function RulesForm({ initial, first }: { initial: Settings; first
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
+  const [trialError, setTrialError] = useState('');
 
   const rules = edits[profile];
-  const { current, previous } = saved[profile];
+  const { current, previous, trial = false } = saved[profile];
   const changed = !same(rules, current);
   const unsaved = PROFILES.some((p) => !same(edits[p.id], saved[p.id].current));
 
@@ -56,15 +58,29 @@ export default function RulesForm({ initial, first }: { initial: Settings; first
     }
   }
 
+  async function switchTrial() {
+    setBusy(true);
+    setTrialError('');
+    try {
+      const { saved: next } = await call<{ saved: SavedRules }>('/api/admin/settings', 'PATCH', { profile, trial: !trial });
+      setSaved((s) => ({ ...s, [profile]: next }));
+    } catch (err) {
+      setTrialError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <form onSubmit={save} className="mx-auto max-w-2xl px-4 py-6">
+    <div className="mx-auto max-w-2xl px-4 py-6">
+    <form onSubmit={save}>
       <h1 className="font-heading text-2xl font-extrabold text-primary-800">Настройки ответов</h1>
       <p className="mt-2 text-sm text-neutral-600">По этим правилам ИИ пишет черновики. Можно писать по-русски: клиенту он всё равно ответит по-английски.</p>
       <div role="group" aria-label="Бизнес" className="mt-4 flex flex-wrap gap-2">
         {PROFILES.map((p) => (
           <button
             key={p.id} type="button" aria-pressed={p.id === profile} disabled={busy}
-            onClick={() => { setProfile(p.id); setNote(''); setError(''); }}
+            onClick={() => { setProfile(p.id); setNote(''); setError(''); setTrialError(''); }}
             className={`min-h-11 rounded-full border px-4 text-sm font-semibold ${
               p.id === profile ? 'border-primary-800 bg-primary-800 text-white' : 'border-neutral-300 bg-white text-neutral-600'
             }`}
@@ -98,5 +114,16 @@ export default function RulesForm({ initial, first }: { initial: Settings; first
       {note && <p role="status" className="mt-2 text-center text-sm text-neutral-600">{note}</p>}
       {error && <p role="alert" className="mt-2 text-center text-sm text-error">{error}</p>}
     </form>
+    <TryOut key={profile} rules={rules} />
+    <section aria-labelledby="trial-title" className="card mt-4 p-4">
+      <h2 id="trial-title" className="font-heading text-lg font-bold">Пробный режим: {trial ? 'включён' : 'выключен'}</h2>
+      <p className="mt-1 text-sm text-neutral-600">На каждую новую заявку ИИ напишет первый ответ и сохранит его в чате. Клиенту он не отправляется. Так можно сравнить его с тем, что ответили на самом деле.</p>
+      <button type="button" disabled={busy || (!trial && !isReady(current))} onClick={switchTrial} className="btn btn-md btn-outline-dark mt-3 w-full disabled:opacity-50">
+        {trial ? 'Выключить' : 'Включить'}
+      </button>
+      {!trial && !isReady(current) && <p className="mt-2 text-sm text-neutral-600">Сначала заполните и сохраните поле «Как отвечать клиентам».</p>}
+      {trialError && <p role="alert" className="mt-2 text-sm text-error">{trialError}</p>}
+    </section>
+    </div>
   );
 }

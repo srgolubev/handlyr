@@ -196,6 +196,13 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
             </div>
           </details>
         )}
+        {l.trial && (
+          <section aria-label="Пробный ответ" className="rounded-xl border border-dashed border-primary-800 px-3 py-2">
+            <p className="text-sm font-semibold">{l.trial.reply ? 'Пробный режим: ИИ ответил бы так' : 'Пробный режим: ИИ промолчал бы'}</p>
+            {l.trial.reply ? <div className="mt-1"><Text text={l.trial.reply} ru={translate ? l.trial.russian : undefined} /></div> : <p className="mt-1">{l.trial.silent}</p>}
+            <p className="mt-1 text-xs text-neutral-600">{when(l.trial.at)} · Клиенту не отправлено</p>
+          </section>
+        )}
         {l.messages.length > 0 && (
           <ol aria-label="Переписка" className="flex flex-col gap-2">
             {l.messages.map((m, i) => {

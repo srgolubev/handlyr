@@ -2,7 +2,7 @@ import 'server-only';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { jsonFile } from './jsonFile';
 import {
-  applyEvent, emptyLeadData, lastActivity, mergeMessages, unarchive, type Lead, type LeadData, type LeadEvent, type LeadStatus, type Message, type TtEnv,
+  applyEvent, emptyLeadData, lastActivity, mergeMessages, unarchive, type Lead, type LeadData, type LeadEvent, type LeadStatus, type Message, type Trial, type TtEnv,
 } from './leads';
 
 interface Access {
@@ -78,22 +78,27 @@ export function updateLead(env: TtEnv, id: string, change: {
   });
 }
 
-/** Keeps translations by message id; `REQUEST` in translate.ts is the request itself. */
-export function saveTranslations(env: TtEnv, id: string, done: Record<string, string>, requestKey: string): Promise<Lead | null> {
+function editLead(env: TtEnv, id: string, edit: (lead: Lead) => Lead): Promise<Lead | null> {
   const data = dataFiles[env];
   return data.locked(async () => {
     const all = await data.read();
     const lead = all.leads.find((l) => l.id === id);
     if (!lead) return null;
-    const next: Lead = {
-      ...lead,
-      descriptionRu: done[requestKey] ?? lead.descriptionRu,
-      messages: lead.messages.map((m) => (m.id in done ? { ...m, ru: done[m.id] } : m)),
-    };
+    const next = edit(lead);
     await data.write({ ...all, leads: all.leads.map((l) => (l === lead ? next : l)) });
     return next;
   });
 }
+
+/** Keeps translations by message id; `REQUEST` in translate.ts is the request itself. */
+export const saveTranslations = (env: TtEnv, id: string, done: Record<string, string>, requestKey: string) =>
+  editLead(env, id, (lead) => ({
+    ...lead,
+    descriptionRu: done[requestKey] ?? lead.descriptionRu,
+    messages: lead.messages.map((m) => (m.id in done ? { ...m, ru: done[m.id] } : m)),
+  }));
+
+export const saveTrial = (env: TtEnv, id: string, trial: Trial) => editLead(env, id, (lead) => ({ ...lead, trial }));
 
 export function deleteLead(env: TtEnv, id: string): Promise<void> {
   const data = dataFiles[env];

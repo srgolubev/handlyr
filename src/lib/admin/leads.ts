@@ -25,6 +25,14 @@ export interface Message {
   ru?: string;
 }
 
+/** The first reply Claude would have sent in trial mode, or why it would have kept silent. */
+export interface Trial {
+  at: string;
+  reply?: string;
+  russian?: string;
+  silent?: string;
+}
+
 export interface Lead {
   /** Thumbtack negotiationID. */
   id: string;
@@ -55,6 +63,7 @@ export interface Lead {
   unsent?: boolean;
   /** Whose reply rules the owner chose for this lead. */
   rules?: ProfileId;
+  trial?: Trial;
 }
 
 /** The status in Thumbtack's words. The customer may see it in their chat too. */
@@ -81,7 +90,7 @@ export interface LeadData {
 export const emptyLeadData = (): LeadData => ({ leads: [], reviews: [], lastEventAt: '' });
 
 export type LeadEvent =
-  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt' | 'statusAt' | 'lostBy' | 'unsent' | 'rules' | 'descriptionRu'> }
+  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt' | 'statusAt' | 'lostBy' | 'unsent' | 'rules' | 'descriptionRu' | 'trial'> }
   | { kind: 'message'; leadId: string; name: string; message: Message }
   | { kind: 'review'; review: Review }
   | { kind: 'ignored' };

@@ -1,7 +1,8 @@
 import 'server-only';
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { parseEvent, type TtEnv } from './leads';
 import { checkWebhookAuth, saveEvent } from './leadStore';
+import { tryFirstReply } from './trial';
 
 const MAX_BYTES = 1_000_000;
 
@@ -17,5 +18,7 @@ export async function receiveWebhook(req: Request, env: TtEnv): Promise<Response
   const event = parseEvent(await req.json().catch(() => null), new Date().toISOString());
   if (!event) return NextResponse.json({ error: 'Unknown event format' }, { status: 422 });
   await saveEvent(env, event);
+  // After the response: Thumbtack waits only a few seconds, Claude may need longer.
+  if (event.kind === 'lead') after(() => tryFirstReply(env, event.lead.id));
   return NextResponse.json({ ok: true });
 }

@@ -20,3 +20,7 @@ Approved from a mockup on 2026-12-26. Goal: the owner answers Thumbtack leads fr
 
 ## Later stages, each agreed separately
 2. Test on an invented lead, notifications, dry run. 3. Automatic replies and follow-ups, off by default, with stop rules. 4. Statistics and export.
+
+## Stage 2, agreed on 2026-12-26 without notifications
+- **Tryout** on the settings page: the owner writes as an invented customer and sees Claude's reply by the rules in the fields, saved or not. Nothing is stored or sent.
+- **Trial mode**, a switch per business, off by default. For a new lead that comes by webhook, Claude's first reply is stored with the lead and shown in the chat as not sent. It runs after the webhook's response, once per lead, and skips leads older than an hour. Replies already sent by others are not shown to Claude.

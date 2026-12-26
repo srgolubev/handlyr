@@ -31,6 +31,7 @@ export default function LeadCard({ lead: l, statusLabel, translated, href, onOpe
           {profile && <span className="mt-1 shrink-0 rounded-full bg-neutral-100 px-2.5 py-0.5 text-xs text-neutral-600">{profileName(profile)}</span>}
         </span>
         <span className="block text-sm text-neutral-600">{[statusLabel, l.category, when(lastActivity(l))].filter(Boolean).join(' · ')}</span>
+        {l.trial && <span className="block text-sm text-primary-700">{l.trial.reply ? 'Есть пробный ответ ИИ' : 'Пробный режим: ИИ промолчал бы'}</span>}
         {time && <span className="block text-sm font-semibold text-primary-800">{when(time.start)}{time.end && `–${clock(time.end)}`}</span>}
         {text && (
           <span className="mt-2 line-clamp-2 text-[15px] leading-relaxed [overflow-wrap:anywhere]">
