@@ -4,14 +4,14 @@ import { AiError, type Part } from './aiError';
 import type { AiModel } from './aiModels';
 import { autoPrompt, systemPrompt } from './draftRules';
 import type { Lead } from './leads';
-import { customerWords, offerFlaw, slotList } from './offer';
+import { bookedFlaw, customerWords, IN_DRAFT, offerFlaw, slotList } from './offer';
 import type { Rules } from './rules';
 import type { Slot } from './slots';
 
 export interface Draft {
   reply: string;
   russian: string;
-  /** What is wrong with the times in it, for the owner. */
+  /** What the owner should check in it. */
   warning?: string;
 }
 
@@ -69,8 +69,9 @@ export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish:
     system: systemPrompt(rules, slots !== null), schema: SCHEMA, ...ask(lead, task, slots),
   });
   if (typeof reply !== 'string' || !reply.trim() || typeof russian !== 'string') throw new AiError('ИИ не смог написать черновик. Попробуйте ещё раз');
-  // The owner may have named a time in the wish, so without a calendar there is nothing to check against.
-  const warning = slots && offerFlaw(reply, idsOf(offers), slots, customerWords(lead));
+  // The owner may have named a time in the wish, so without a calendar there is nothing to check it against.
+  const flaws = [slots ? offerFlaw(reply, idsOf(offers), slots, customerWords(lead)) : '', bookedFlaw(reply)];
+  const warning = flaws.filter(Boolean).map((f) => IN_DRAFT[f]).join(' ');
   return { reply: reply.trim(), russian: russian.trim(), ...(warning && { warning }) };
 }
 
@@ -121,6 +122,6 @@ export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: key
   const reply = typeof got.reply === 'string' ? got.reply.trim() : '';
   if (got.send !== true || !reply) return silent(reason || 'ИИ решил не отвечать.');
   const offers = idsOf(got.offers);
-  const wrong = flaw(reply, lead, rules) || offerFlaw(reply, offers, slots, customerWords(lead));
+  const wrong = flaw(reply, lead, rules) || offerFlaw(reply, offers, slots, customerWords(lead)) || bookedFlaw(reply);
   return wrong ? silent(wrong) : { reply, russian: (got.russian ?? '').trim(), offers, finished: got.finished === true, reason };
 }

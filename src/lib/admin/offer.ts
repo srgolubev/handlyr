@@ -4,6 +4,12 @@ import type { Lead } from './leads';
 import { nyDate, type Slot } from './slots';
 
 const WRONG_TIME = 'ИИ назвал время, которого нет среди свободных, ответ не отправлен.';
+const BOOKED = 'ИИ написал, что визит назначен, ответ не отправлен.';
+/** The same for a draft: nothing was going to be sent. */
+export const IN_DRAFT: Record<string, string> = {
+  [WRONG_TIME]: 'ИИ назвал время, которого нет среди свободных. Проверьте его.',
+  [BOOKED]: 'ИИ написал, что визит назначен. Проверьте это.',
+};
 const MAX_OFFERS = 3;
 const DAY = 24 * 3600_000;
 /** How far ahead a date in a message is looked for. The schedule settings allow no more. */
@@ -89,10 +95,8 @@ function readDays(text: string): Mention[] {
   });
 }
 
-function sentenceAt(text: string, at: number): string {
-  const from = Math.max(...['. ', '! ', '? ', '; '].map((stop) => text.lastIndexOf(stop, at)));
-  return text.slice(from + 1, at) + text.slice(at).split(/[.!?;] /)[0];
-}
+const sentenceStart = (text: string, at: number) => Math.max(...['. ', '! ', '? ', '; '].map((stop) => text.lastIndexOf(stop, at))) + 1;
+const sentenceAt = (text: string, at: number) => text.slice(sentenceStart(text, at), at) + text.slice(at).split(/[.!?;] /)[0];
 
 const NUMBERS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
 const TIME_WORD = String.raw`(?:@|\b(?:(?:at|how about|what about)(?: about| around| exactly)?|by|around|before|after|from|between|till|until|past))`;
@@ -115,7 +119,10 @@ const tidy = (text: string) => text
   .replace(new RegExp(String.raw`(${TIME_WORD}) one\b(?! (?:of|point|time|more)\b)|\bone(?= ?(?:o'|[ap]\.?m\b|(?:or|to|-) ?\d))`, 'gi'), (_, before) => (before ? `${before} 1` : '1'))
   .replace(/\b(\d{1,2})[ -](?:(fifteen)|(thirty)|forty-?five)\b/gi, (_, h, quarter, half) => `${h}:${quarter ? 15 : half ? 30 : 45}`);
 
+/** `bare` could be a time or a count: "Would 3 work?", "How many doors, 2 or 3?". */
 type Kind = 'time' | 'bare' | 'count' | 'no';
+/** What makes a bare number in the same sentence a time. */
+const ABOUT_VISIT = /\b(?:com(?:e|ing)|visit|arriv\w+|appointment|schedule|availab\w+|(?<!feel )free|(?:what|which|start|best|good|another) time|works|work for you|\d works?)\b/i;
 
 function readClocks(text: string, days: Mention[], sure: boolean): Clock[] {
   const numbers = [...text.matchAll(TOKEN)].filter((m) => !days.some((d) => m.index >= d.start && m.index < d.end)).map((m) => {
@@ -140,7 +147,7 @@ function readClocks(text: string, days: Mention[], sure: boolean): Clock[] {
     const pm = half && (half[1] ?? half[2] ?? (/^m/i.test(half[3]) ? 'a' : 'p')).toLowerCase() === 'p';
     const at = (hour % 12) * 60 + minute;
     const minutes = hour > 12 || hour === 0 ? [(hour % 24) * 60 + minute] : half ? [at + (pm ? 720 : 0)] : [at, at + 720];
-    const kind: Kind = half || split || firm || /^ ?o'? ?clock/i.test(after) ? 'time' : ENDS.test(after) ? 'bare' : 'count';
+    const kind: Kind = half || split || firm || /^(?: ?o'? ?clock|-?ish\b)/i.test(after) ? 'time' : ENDS.test(after) ? 'bare' : 'count';
     return { start, end, kind, minutes, firm: Boolean(half) || split || /\bat(?: \w+)? $/i.test(before) };
   });
 
@@ -155,7 +162,15 @@ function readClocks(text: string, days: Mention[], sure: boolean): Clock[] {
     const last = numbers[i - 1];
     if (n.kind !== 'no' && last?.kind === 'time' && LINK.test(text.slice(last.end, n.start))) n.kind = 'time';
   });
-  return numbers.filter((n) => n.kind === 'time' || (n.kind === 'bare' && !sure)).map(({ start, end, minutes }) => ({ start, end, minutes, days: [] }));
+  // The sentence, or the one before it, has to be about a day, a visit or a time.
+  for (const n of numbers.filter((x) => x.kind === 'bare')) {
+    const from = sentenceStart(text, n.start);
+    const sentence = sentenceAt(text, n.start);
+    const near = [...days, ...numbers.filter((x) => x.kind === 'time')];
+    const since = from && sentenceStart(text, from - 2);
+    if (!sure && (ABOUT_VISIT.test(sentence) || near.some((x) => x.start >= since && x.start < from + sentence.length))) n.kind = 'time';
+  }
+  return numbers.filter((n) => n.kind === 'time').map(({ start, end, minutes }) => ({ start, end, minutes, days: [] }));
 }
 
 const NEXT_TO = new RegExp(`^(?:[ ,)-]|\\b(?:at|between|from|around|by|in the|${PART})\\b)*$`, 'i');
@@ -236,6 +251,30 @@ export function offerFlaw(reply: string, offers: string[], slots: Slot[] | null,
     && !clocks.some((c) => c.days.includes(d.key) && isOffered(d.key, c))
     && !saidDays.some((s) => s.key === d.key && (!d.part || s.part === d.part)));
   return vague ? WRONG_TIME : '';
+}
+
+const BE = String.raw`(?:'s|'re| is| are| has been| have been)(?: (?:now|all|already|officially))*`;
+const DAY_OR_THEN = String.raw`(?:(?:on |at |this |next )*(?:${WEEKDAY}|${MONTH}|today|tonight|tomorrow|\d+)|then|there|soon)\b`;
+/** Ways to say that a visit is settled. "That time is booked" means the opposite. */
+const SETTLED = new RegExp([
+  String.raw`\b(?:you|it|that|visit|appointment)${BE} (?:booked|scheduled|reserved|locked in|on (?:the|my|our) (?:schedule|calendar))\b`,
+  String.raw`\b(?:visit|appointment)\b[^,]{0,40}(?: is| has been) (?:booked|scheduled|set)\b`,
+  String.raw`\w${BE} confirmed\b`, String.raw`^ ?(?:confirmed|booked)\b`, String.raw`(?<!(?:get|have) (?:it|that|this) )\bconfirmed for\b`,
+  String.raw`${BE} set for ${DAY_OR_THEN}`, String.raw`\ball set for\b`, String.raw`\bwe(?:'re| are) (?:on|good|booked) for\b`,
+  String.raw`\b(?:I|we)(?:'ve| have)?(?: just| already| now)? (?:booked|scheduled|confirmed|reserved) (?:you|your|it|that|the|\d+|${WEEKDAY}|tomorrow|today)\b`,
+  String.raw`\b(?:have|got|put) you (?:down|in|on|booked|scheduled|confirmed)\b`, String.raw`(?:'ll| will) (?:book|schedule) you\b`,
+  String.raw`(?<!\b(?:can|could) )\bsee(?:ing)? you ${DAY_OR_THEN}`, String.raw`\b(?:I|we)(?:'ll| will) be there\b`,
+].join('|'), 'i');
+const NOT_YET = /\b(?:once|when|whenever|until|till|if|unless|after|before|as soon as|whether|not)\b/i;
+
+/** Only the owner confirms a visit. The complaint for the owner when a reply already does, else empty. */
+export function bookedFlaw(reply: string): string {
+  const { text, days } = read(reply);
+  const promised = text.split(/[.!?;] /).some((sentence) => sentence.split(/, | but | and | so /).some((clause) => {
+    const said = SETTLED.exec(clause) ?? (days.length ? /\byou(?:'re| are) all set\b/i.exec(clause) : null);
+    return said && !NOT_YET.test(clause.slice(0, said.index));
+  }));
+  return promised ? BOOKED : '';
 }
 
 /** Everything the customer said, a message a line. "Tomorrow" becomes the date it meant that day. */

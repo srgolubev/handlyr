@@ -30,7 +30,7 @@ const SERVICE = 'mx-auto max-w-[90%] rounded-2xl bg-white/85 px-3.5 py-1.5 text-
 export interface Suggestion {
   reply: string;
   russian: string;
-  /** What is wrong with the times in it. */
+  /** What the owner should check in it. */
   warning?: string;
   /** Jobber is connected but didn't answer. */
   noSchedule?: boolean;

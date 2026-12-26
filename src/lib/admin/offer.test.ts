@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 import type { Lead, Message } from './leads';
-import { customerWords, namesTime, offerFlaw, slotList } from './offer';
+import { bookedFlaw, customerWords, namesTime, offerFlaw, slotList } from './offer';
 import type { Slot } from './slots';
 
 const FLAW = 'ИИ назвал время, которого нет среди свободных, ответ не отправлен.';
@@ -70,6 +70,42 @@ test('other numbers are not clock times', () => {
     ok(text, []);
     ok(text, [], '', null);
   }
+});
+
+test('a bare number is a time only next to a day, a visit or another time', () => {
+  for (const text of [
+    'How many doors, 2 or 3?', 'Is it 2 or 3 shelves?', 'Do you have 4, or just 2?', 'Are there 3?', 'Got it, 2 doors and 1 window.',
+    'Feel free to send photos. Is it 2 or 3?',
+  ]) {
+    ok(text, []);
+    ok(text, [], '', null);
+    assert.equal(namesTime(text), false, text);
+  }
+  for (const text of [
+    'Would 3 work for you?', 'I can come, say, 3.', 'I\'m free, 2 or 3?', 'What time, 2 or 3?', 'Is 2 or 3 PM better?', 'At 3?', 'Around 3?', 'By 3?', '3ish?',
+    'Tuesday: 2 or 3?', 'December 29, 3?',
+  ]) {
+    bad(text, []);
+    bad(text, [], '', null);
+  }
+  bad('Tuesday at 10 AM.\n- 1\n- 3', [TEN, ONE]);
+});
+
+test('only the owner says that a visit is booked', () => {
+  const booked = 'ИИ написал, что визит назначен, ответ не отправлен.';
+  for (const text of [
+    'You\'re booked for Tuesday at 10 AM.', 'Great, you’re booked!', 'It\'s booked.', 'You are all set for Tuesday.', 'You\'re all set, Tuesday at 10 AM.',
+    'Confirmed for Tuesday at 10 AM.', 'Tuesday at 10 AM is confirmed.', 'Confirmed! Tuesday at 10 AM.', 'I\'ve scheduled you for Tuesday.', 'I have you down for 10 AM.', 'I\'ve reserved 10 AM for you.',
+    'I\'ll put you on the schedule.', 'You\'re on the schedule.', 'Your visit on Tuesday is scheduled.', 'Your appointment has been confirmed.',
+    'See you Tuesday!', 'See you tomorrow.', 'Great, see you then.', 'See you at 10.', 'Looking forward to seeing you on Tuesday.', 'I\'ll be there at 10 AM.',
+    'If that works, you\'re booked.', 'I\'m not free Monday but you\'re booked for Tuesday.', 'We\'re on for Tuesday.',
+  ]) assert.equal(bookedFlaw(text), booked, text);
+  for (const text of [
+    'Got it, tomorrow at 10 AM. Let me confirm my schedule first.', 'Got it. I\'ll confirm it shortly.', 'I\'ll message you once it\'s confirmed.', 'I can\'t confirm yet.',
+    'It\'s not confirmed yet.', 'I\'ll let you know as soon as you\'re on the schedule.', 'I\'m fully booked today.', 'Tomorrow is booked, but Tuesday at 10 AM is free.',
+    'That time is already booked.', 'I can see you Tuesday at 10 AM.', 'Is the delivery already scheduled?', 'Glad you\'re all set. Good luck!',
+    'I can come Tuesday at 10 AM or 1 PM.', 'My rate is $69 per hour with a 2-hour minimum ($138).', 'Got it, Tuesday at 10 AM. I\'ll get that confirmed for you shortly.',
+  ]) assert.equal(bookedFlaw(text), '', text);
 });
 
 test('each time belongs to its own day', () => {

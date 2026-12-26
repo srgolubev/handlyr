@@ -121,6 +121,18 @@ test('a time that was never free stops the lead before the second read', async (
   assert.equal(savedLead().auto?.log.at(-1)?.note, FLAW);
 });
 
+test('a reply that says the visit is booked is not sent, with or without a schedule', async () => {
+  const booked = 'ИИ написал, что визит назначен, ответ не отправлен.';
+  answer = { reply: 'You\'re booked for Tuesday at 10 AM.', offers: OFFER.offers };
+  await runAutopilot();
+  assert.deepEqual(sent, []);
+  assert.equal(savedLead().auto?.log.at(-1)?.note, booked);
+  answer = { reply: 'It\'s booked, thank you!', offers: [] };
+  calendars = [null];
+  await tryFirstReply('production', '1');
+  assert.equal(savedLead().trial?.silent, booked);
+});
+
 test('a reply without times needs no second read', async () => {
   answer = PLAIN;
   await runAutopilot();
@@ -147,14 +159,19 @@ test('trial mode reads the calendar once and sends nothing', async () => {
   assert.equal(savedLead().trial?.silent, FLAW);
 });
 
-test('a draft with a wrong time is kept, with a warning', async () => {
+test('a draft with a flaw is kept, with a warning', async () => {
+  const WRONG_TIME = 'ИИ назвал время, которого нет среди свободных. Проверьте его.';
+  const BOOKED = 'ИИ написал, что визит назначен. Проверьте это.';
   const slots: Slot[] = [{ start: Date.parse('2026-12-29T10:00:00-05:00'), end: Date.parse('2026-12-29T12:00:00-05:00') }];
   const draft = (list: Slot[] | null) => draftReply(savedLead(), emptyRules(), DEFAULT_MODEL, '', '', list);
   assert.deepEqual(await draft(slots), { reply: OFFER.reply, russian: 'Перевод' });
   assert.match(question.text, /It is Saturday, December 26, 2026 at 12:00\sPM in New York\./);
-  assert.deepEqual(await draft([]), { reply: OFFER.reply, russian: 'Перевод', warning: FLAW });
+  assert.deepEqual(await draft([]), { reply: OFFER.reply, russian: 'Перевод', warning: WRONG_TIME });
   assert.match(question.text, /"free_times": \[\]/);
   // Not checked without a schedule: the owner's wish may name a time, and the owner reads the draft.
   assert.deepEqual(await draft(null), { reply: OFFER.reply, russian: 'Перевод' });
   assert.match(question.text, /<\/lead>\n\nWrite the next reply to this customer\.$/);
+  answer = { reply: 'You\'re booked for Tuesday at 11 AM.', offers: [] };
+  assert.equal((await draft(slots)).warning, `${WRONG_TIME} ${BOOKED}`);
+  assert.equal((await draft(null)).warning, BOOKED);
 });
