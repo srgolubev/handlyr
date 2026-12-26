@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { refuse } from '@/lib/admin/auth';
-import { ClaudeError, hasClaude } from '@/lib/admin/claude';
+import { AiError } from '@/lib/admin/aiError';
+import { parseModel } from '@/lib/admin/aiModels';
 import { draftReply } from '@/lib/admin/draft';
 import type { Lead, Message } from '@/lib/admin/leads';
 import { isReady, parseRules, TRY_MAX_MESSAGES, TRY_MAX_TEXT } from '@/lib/admin/rules';
@@ -11,11 +12,11 @@ const bad = (error: string, status = 400) => NextResponse.json({ error }, { stat
 export async function POST(req: Request) {
   const no = await refuse(req);
   if (no) return no;
-  if (!hasClaude()) return bad('На сервере нет ключа Claude API', 503);
   const body = await req.json().catch(() => null);
   const rules = parseRules(body?.rules);
+  const model = parseModel(body?.model);
   const list: unknown = body?.messages;
-  if (!rules || !Array.isArray(list) || !list.length || list.length > TRY_MAX_MESSAGES) return bad('Неверные данные');
+  if (!rules || !model || !Array.isArray(list) || !list.length || list.length > TRY_MAX_MESSAGES) return bad('Неверные данные');
   if (!isReady(rules)) return bad('Заполните поле «Как отвечать клиентам»');
 
   const now = Date.now();
@@ -31,9 +32,9 @@ export async function POST(req: Request) {
     createdAt: messages[0].sentAt, messages, status: 'open', answeredAt: '',
   };
   try {
-    return NextResponse.json(await draftReply(lead, rules, '', ''));
+    return NextResponse.json(await draftReply(lead, rules, model));
   } catch (e) {
-    if (e instanceof ClaudeError) return bad(e.message, 502);
+    if (e instanceof AiError) return bad(e.message, 502);
     throw e;
   }
 }

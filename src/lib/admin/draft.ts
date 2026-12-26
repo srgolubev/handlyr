@@ -1,5 +1,7 @@
 import 'server-only';
-import { askJson, ClaudeError } from './claude';
+import { askJson } from './ai';
+import { AiError } from './aiError';
+import type { AiModel } from './aiModels';
 import { systemPrompt } from './draftRules';
 import type { Lead } from './leads';
 import type { Rules } from './rules';
@@ -20,7 +22,7 @@ const IMAGE = /\.(jpe?g|png|webp|gif)$/i;
 
 const isPhoto = (a: { name: string; url: string }) => IMAGE.test(a.name) || IMAGE.test(new URL(a.url).pathname);
 
-/** What Claude sees. The phone and address stay here: a reply doesn't need them. */
+/** What the AI sees. The phone and address stay here: a reply doesn't need them. */
 function describe(lead: Lead, photosAttached: number, wish: string, current: string): string {
   const all = [...lead.attachments, ...lead.messages.flatMap((m) => m.attachments)];
   const json = JSON.stringify({
@@ -41,16 +43,16 @@ function describe(lead: Lead, photosAttached: number, wish: string, current: str
   ].filter(Boolean).join('\n\n');
 }
 
-export async function draftReply(lead: Lead, rules: Rules, wish: string, current: string): Promise<Draft> {
+export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish = '', current = ''): Promise<Draft> {
   const photos = [...lead.attachments, ...lead.messages.flatMap((m) => m.attachments)].filter(isPhoto).slice(-MAX_PHOTOS);
   const content = (images: typeof photos) => [
-    ...images.map((p) => ({ type: 'image' as const, source: { type: 'url' as const, url: p.url } })),
+    ...images.map((p) => ({ type: 'image' as const, url: p.url })),
     { type: 'text' as const, text: describe(lead, images.length, wish, current) },
   ];
   // Thumbtack's photo links may be private or expired. Then draft without them.
-  const { reply, russian } = await askJson<Partial<Draft>>(
-    systemPrompt(rules), SCHEMA, content(photos), photos.length ? content([]) : undefined,
-  );
-  if (typeof reply !== 'string' || !reply.trim() || typeof russian !== 'string') throw new ClaudeError('ИИ не смог написать черновик. Попробуйте ещё раз');
+  const { reply, russian } = await askJson<Partial<Draft>>(model, {
+    system: systemPrompt(rules), schema: SCHEMA, content: content(photos), lighter: photos.length ? content([]) : undefined,
+  });
+  if (typeof reply !== 'string' || !reply.trim() || typeof russian !== 'string') throw new AiError('ИИ не смог написать черновик. Попробуйте ещё раз');
   return { reply: reply.trim(), russian: russian.trim() };
 }

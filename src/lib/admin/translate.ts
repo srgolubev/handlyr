@@ -1,5 +1,7 @@
 import 'server-only';
-import { askJson, ClaudeError } from './claude';
+import { askJson } from './ai';
+import { AiError } from './aiError';
+import type { AiModel } from './aiModels';
 import type { Lead } from './leads';
 
 const SYSTEM = `You translate a chat between a customer and a small service business in New York into Russian, for the business owner.
@@ -40,19 +42,19 @@ function pending(lead: Lead): { id: string; text: string }[] {
 }
 
 /** Translates one batch. An empty result means nothing is left. */
-export async function translateNext(lead: Lead): Promise<Record<string, string>> {
+export async function translateNext(lead: Lead, model: AiModel): Promise<Record<string, string>> {
   const texts = pending(lead);
   if (!texts.length) return {};
   // Short numbers instead of Thumbtack's long ids, which are easy to copy wrong.
   const numbered = texts.map((t, i) => ({ id: String(i + 1), text: t.text }));
-  const { translations } = await askJson<{ translations?: { id: string; russian: string }[] }>(
-    SYSTEM, SCHEMA, [{ type: 'text', text: JSON.stringify(numbered) }],
-  );
+  const { translations } = await askJson<{ translations?: { id: string; russian: string }[] }>(model, {
+    system: SYSTEM, schema: SCHEMA, content: [{ type: 'text', text: JSON.stringify(numbered) }],
+  });
   const done: Record<string, string> = {};
   for (const { id, russian } of translations ?? []) {
     const text = texts[Number(id) - 1];
     if (text && russian.trim()) done[text.id] = russian.trim();
   }
-  if (!Object.keys(done).length) throw new ClaudeError('ИИ не смог перевести. Попробуйте ещё раз');
+  if (!Object.keys(done).length) throw new AiError('ИИ не смог перевести. Попробуйте ещё раз');
   return done;
 }

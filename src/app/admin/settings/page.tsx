@@ -1,4 +1,6 @@
 import type { Metadata } from 'next';
+import { readChoice } from '@/lib/admin/ai';
+import { chatgptState } from '@/lib/admin/chatgpt';
 import { isSignedIn } from '@/lib/admin/auth';
 import { readSettings } from '@/lib/admin/settingsStore';
 import AdminNav from '../AdminNav';
@@ -19,7 +21,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       {(await isSignedIn()) ? (
         <>
           <AdminNav current="/admin/settings" />
-          <RulesForm initial={await readSettings()} first={business === 'computer' ? 'computer' : 'handlyr'} />
+          <RulesForm initial={await readSettings()} initialAi={{ choice: await readChoice(), chatgpt: await chatgptState() }} first={business === 'computer' ? 'computer' : 'handlyr'} />
         </>
       ) : (
         <LoginForm />

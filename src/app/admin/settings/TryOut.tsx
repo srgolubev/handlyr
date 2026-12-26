@@ -1,13 +1,20 @@
 'use client';
 
 import { useState } from 'react';
+import type { AiModel } from '@/lib/admin/aiModels';
+import type { ChatgptModel } from '@/lib/admin/chatgpt';
 import { TRY_MAX_MESSAGES, TRY_MAX_TEXT, type Rules } from '@/lib/admin/rules';
 import { call } from '../api';
+import { modelName } from './AiSettings';
+import ModelSelect from './ModelSelect';
 
-interface Line { from: 'customer' | 'business'; text: string; russian?: string }
+interface Line { from: 'customer' | 'business'; text: string; russian?: string; by?: string }
 
-/** A chat with an invented customer, to see how Claude follows the rules. */
-export default function TryOut({ rules }: { rules: Rules }) {
+/** A chat with an invented customer, to see how the AI follows the rules. */
+export default function TryOut({ rules, chosen, models }: { rules: Rules; chosen: AiModel; models: ChatgptModel[] }) {
+  // Null means the model chosen for replies.
+  const [other, setOther] = useState<AiModel | null>(null);
+  const model = other ?? chosen;
   const [service, setService] = useState('');
   const [text, setText] = useState('');
   const [lines, setLines] = useState<Line[]>([]);
@@ -21,9 +28,9 @@ export default function TryOut({ rules }: { rules: Rules }) {
     setLines(asked);
     try {
       const { reply, russian } = await call<{ reply: string; russian: string }>('/api/admin/settings/try', 'POST', {
-        rules, service, messages: asked.map((l) => ({ from: l.from, text: l.text })),
+        rules, model, service, messages: asked.map((l) => ({ from: l.from, text: l.text })),
       });
-      setLines([...asked, { from: 'business', text: reply, russian }]);
+      setLines([...asked, { from: 'business', text: reply, russian, by: modelName(model, models) }]);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -52,13 +59,14 @@ export default function TryOut({ rules }: { rules: Rules }) {
           id="try-service" value={service} onChange={(e) => setService(e.target.value)} maxLength={100} placeholder="Например: TV Mounting"
           className="mt-1 min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 text-base"
         />
+        <ModelSelect id="try-model" label="Модель для этой проверки" value={model} models={models} disabled={busy} onChange={setOther} />
         {lines.length > 0 && (
           <ol aria-label="Пробная переписка" className="mt-3 flex flex-col gap-2 text-[15px] leading-relaxed [overflow-wrap:anywhere]">
             {lines.map((l, i) => (
               <li key={i} className={`max-w-[88%] rounded-xl px-3 py-2 ${l.from === 'business' ? 'self-end bg-primary-100' : 'self-start bg-neutral-100'}`}>
                 <p className="whitespace-pre-line">{l.text}</p>
                 {l.russian && <p className="mt-1.5 whitespace-pre-line border-t border-neutral-300 pt-1.5 text-neutral-600">{l.russian}</p>}
-                <p className="mt-1 text-xs text-neutral-600">{l.from === 'business' ? 'ИИ' : 'Клиент'}</p>
+                <p className="mt-1 text-xs text-neutral-600">{l.from === 'business' ? l.by : 'Клиент'}</p>
               </li>
             ))}
           </ol>

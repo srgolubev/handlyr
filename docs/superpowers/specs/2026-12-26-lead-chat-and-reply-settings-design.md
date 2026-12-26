@@ -24,3 +24,11 @@ Approved from a mockup on 2026-12-26. Goal: the owner answers Thumbtack leads fr
 ## Stage 2, agreed on 2026-12-26 without notifications
 - **Tryout** on the settings page: the owner writes as an invented customer and sees Claude's reply by the rules in the fields, saved or not. Nothing is stored or sent.
 - **Trial mode**, a switch per business, off by default. For a new lead that comes by webhook, Claude's first reply is stored with the lead and shown in the chat as not sent. It runs after the webhook's response, once per lead, and skips leads older than an hour. Replies already sent by others are not shown to Claude.
+
+## Model choice, agreed on 2026-12-26
+- The owner picks one model for replies and one for translations, for both businesses. Claude (API key) is the default. ChatGPT models appear after signing in with a ChatGPT plan.
+- The chosen model is the only one asked. If it fails, the admin shows why and does not switch to another.
+- Sign-in follows OpenAI's [open-source flow](https://developers.openai.com/siwc/token-sharing-open-source). OpenAI only returns to `127.0.0.1`, so the owner copies that address into the settings page. The code in it works once and only with the secret kept on the server.
+- Differs from OpenAI's VM guide, which signs in on a laptop and copies the credentials over SSH: pasting the address needs no terminal, and the server keeps its own host ID.
+- Tokens live in `data/chatgpt.json`. They are refreshed one at a time and removed on sign-out or when OpenAI ends the session.
+- Trial mode, and automatic replies later, stay on Claude: OpenAI doesn't say a plan may be used without the owner at the screen.

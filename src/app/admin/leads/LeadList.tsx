@@ -26,7 +26,7 @@ const TABS: Record<Tab, { label: string; hint: string }> = {
 
 const PAGE = 50;
 
-export default function LeadList({ env, initial, connected, webhookUser, webhookUrl, hasKeys, authorized, claude, ready, result }: {
+export default function LeadList({ env, initial, connected, webhookUser, webhookUrl, hasKeys, authorized, canDraft, canTranslate, ready, result }: {
   env: TtEnv;
   initial: LeadData;
   connected: boolean;
@@ -36,7 +36,8 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   /** Signed in to the Thumbtack API, so replies can be sent from here. */
   authorized: boolean;
   /** Claude can suggest replies and translate. */
-  claude: boolean;
+  canDraft: boolean;
+  canTranslate: boolean;
   /** Businesses whose reply settings are filled in. */
   ready: Record<ProfileId, boolean>;
   /** How the last Thumbtack sign-in ended. */
@@ -58,7 +59,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   const suffix = `?env=${env}`;
 
   const seen = useRef('');
-  const translated = useTranslation() && claude;
+  const translated = useTranslation() && canTranslate;
 
   // The open chat is in the address, so the phone's back button closes it.
   const params = useSearchParams();
@@ -204,10 +205,10 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     {opened && (
       <Chat
         key={opened.id} lead={opened} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onDelete={remove}
-        onTranslate={claude ? translate : undefined}
+        onTranslate={canTranslate ? translate : undefined}
         api={authorized ? {
           draft: drafts[opened.id] ?? '', onDraft: (text) => setDrafts((d) => ({ ...d, [opened.id]: text })), onLoad: loadHistory, onSend: send,
-          suggested: suggested[opened.id], onSuggest: claude ? suggest : undefined, ready,
+          suggested: suggested[opened.id], onSuggest: canDraft ? suggest : undefined, ready,
         } : undefined}
       />
     )}

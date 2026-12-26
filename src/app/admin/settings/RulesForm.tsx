@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { isReady, PROFILES, RULE_FIELDS, RULE_MAX, type ProfileId, type Rules, type SavedRules, type Settings } from '@/lib/admin/rules';
 import { call } from '../api';
+import AiSettings, { modelName, type Ai } from './AiSettings';
 import TryOut from './TryOut';
 
 const FIELDS: Record<keyof Rules, { label: string; hint: string; rows: string }> = {
@@ -15,11 +16,12 @@ const FIELDS: Record<keyof Rules, { label: string; hint: string; rows: string }>
 
 const same = (a: Rules, b: Rules) => RULE_FIELDS.every((f) => a[f].trim() === b[f].trim());
 
-export default function RulesForm({ initial, first }: { initial: Settings; first: ProfileId }) {
+export default function RulesForm({ initial, first, initialAi }: { initial: Settings; first: ProfileId; initialAi: Pick<Ai, 'choice' | 'chatgpt'> }) {
   const [saved, setSaved] = useState(initial);
   const [profile, setProfile] = useState<ProfileId>(first);
   // Kept per business, so switching doesn't lose what was typed.
   const [edits, setEdits] = useState<Record<ProfileId, Rules>>({ handlyr: initial.handlyr.current, computer: initial.computer.current });
+  const [ai, setAi] = useState<Ai>({ ...initialAi, models: [], error: '' });
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
@@ -36,6 +38,19 @@ export default function RulesForm({ initial, first }: { initial: Settings; first
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [unsaved]);
+
+  // The list depends on the ChatGPT plan, so it is asked for after every sign-in.
+  const { connected } = ai.chatgpt;
+  useEffect(() => {
+    if (!connected) return;
+    let gone = false;
+    const got = (part: Partial<Ai>) => { if (!gone) setAi((now) => ({ ...now, ...part })); };
+    fetch('/api/admin/ai').then(async (res) => {
+      const body = await res.json().catch(() => ({}));
+      got(res.ok ? { models: body.models, error: '' } : { error: body.error || 'Не удалось загрузить модели ChatGPT' });
+    }, () => got({ error: 'Не удалось загрузить модели ChatGPT' }));
+    return () => { gone = true; };
+  }, [connected]);
 
   function edit(next: Rules) {
     setEdits({ ...edits, [profile]: next });
@@ -76,6 +91,7 @@ export default function RulesForm({ initial, first }: { initial: Settings; first
     <form onSubmit={save}>
       <h1 className="font-heading text-2xl font-extrabold text-primary-800">Настройки ответов</h1>
       <p className="mt-2 text-sm text-neutral-600">По этим правилам ИИ пишет черновики. Можно писать по-русски: клиенту он всё равно ответит по-английски.</p>
+      <p className="mt-1 text-sm text-neutral-600">Отвечает {modelName(ai.choice.replies, ai.models)}. <a href="#ai" className="text-primary-700 underline underline-offset-4">Выбрать модель</a></p>
       <div role="group" aria-label="Бизнес" className="mt-4 flex flex-wrap gap-2">
         {PROFILES.map((p) => (
           <button
@@ -114,7 +130,7 @@ export default function RulesForm({ initial, first }: { initial: Settings; first
       {note && <p role="status" className="mt-2 text-center text-sm text-neutral-600">{note}</p>}
       {error && <p role="alert" className="mt-2 text-center text-sm text-error">{error}</p>}
     </form>
-    <TryOut key={profile} rules={rules} />
+    <TryOut key={profile} rules={rules} chosen={ai.choice.replies} models={ai.models} />
     <section aria-labelledby="trial-title" className="card mt-4 p-4">
       <h2 id="trial-title" className="font-heading text-lg font-bold">Пробный режим: {trial ? 'включён' : 'выключен'}</h2>
       <p className="mt-1 text-sm text-neutral-600">На каждую новую заявку ИИ напишет первый ответ и сохранит его в чате. Клиенту он не отправляется. Так можно сравнить его с тем, что ответили на самом деле.</p>
@@ -124,6 +140,7 @@ export default function RulesForm({ initial, first }: { initial: Settings; first
       {!trial && !isReady(current) && <p className="mt-2 text-sm text-neutral-600">Сначала заполните и сохраните поле «Как отвечать клиентам».</p>}
       {trialError && <p role="alert" className="mt-2 text-sm text-error">{trialError}</p>}
     </section>
+    <AiSettings ai={ai} onChange={(part) => setAi((now) => ({ ...now, ...part }))} />
     </div>
   );
 }
