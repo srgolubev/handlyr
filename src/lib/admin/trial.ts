@@ -1,6 +1,7 @@
 import 'server-only';
 import { unattendedModel } from './ai';
 import { AiError } from './aiError';
+import { freeTimes } from './calendar';
 import { hasClaude } from './claude';
 import { decide } from './draft';
 import { readLeads, saveTrial } from './leadStore';
@@ -35,7 +36,7 @@ export async function tryFirstReply(env: TtEnv, id: string): Promise<void> {
     try {
       // Another service may have answered already. Claude shouldn't see that: this is about its own first reply.
       const asked = { ...lead, messages: lead.messages.filter((m) => m.from === 'customer') };
-      const { reply, russian, reason } = await decide(asked, rules, await unattendedModel(), 'reply');
+      const { reply, russian, reason } = await decide(asked, rules, await unattendedModel(), 'reply', await freeTimes(asked));
       await save(reply ? { reply, russian } : { silent: reason });
     } catch (e) {
       if (!(e instanceof AiError)) throw e;

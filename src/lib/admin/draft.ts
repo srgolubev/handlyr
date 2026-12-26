@@ -4,17 +4,22 @@ import { AiError, type Part } from './aiError';
 import type { AiModel } from './aiModels';
 import { autoPrompt, systemPrompt } from './draftRules';
 import type { Lead } from './leads';
+import { customerWords, offerFlaw, slotList } from './offer';
 import type { Rules } from './rules';
+import type { Slot } from './slots';
 
 export interface Draft {
   reply: string;
   russian: string;
+  /** What is wrong with the times in it, for the owner. */
+  warning?: string;
 }
 
+const OFFERS = { type: 'array', items: { type: 'string' }, description: 'Ids from "free_times". Empty when there are none.' };
 const SCHEMA = {
   type: 'object',
-  properties: { reply: { type: 'string' }, russian: { type: 'string' } },
-  required: ['reply', 'russian'],
+  properties: { reply: { type: 'string' }, russian: { type: 'string' }, offers: OFFERS },
+  required: ['reply', 'russian', 'offers'],
   additionalProperties: false,
 };
 const MAX_PHOTOS = 4;
@@ -23,7 +28,7 @@ const IMAGE = /\.(jpe?g|png|webp|gif)$/i;
 const isPhoto = (a: { name: string; url: string }) => IMAGE.test(a.name) || IMAGE.test(new URL(a.url).pathname);
 
 /** What the AI sees. The phone and address stay here: a reply doesn't need them. */
-function describe(lead: Lead, photosAttached: number): string {
+function describe(lead: Lead, photosAttached: number, slots: Slot[] | null): string {
   const all = [...lead.attachments, ...lead.messages.flatMap((m) => m.attachments)];
   return `<lead>\n${JSON.stringify({
     customer_first_name: lead.name === 'Без имени' ? '' : lead.name.split(/\s+/)[0],
@@ -31,6 +36,7 @@ function describe(lead: Lead, photosAttached: number): string {
     request: lead.description,
     questionnaire: lead.details,
     preferred_times: lead.times,
+    free_times: slots ? slotList(slots) : undefined,
     files_sent: all.length,
     photos_attached: photosAttached,
     conversation: lead.messages.map((m) => ({ from: m.from, sent_at: m.sentAt, text: m.text, files: m.attachments.length })),
@@ -38,28 +44,42 @@ function describe(lead: Lead, photosAttached: number): string {
 }
 
 /** The lead with its photos, and the same without them: Thumbtack's photo links may be private or expired. */
-function ask(lead: Lead, task: string): { content: Part[]; lighter?: Part[] } {
+function ask(lead: Lead, task: string, slots: Slot[] | null): { content: Part[]; lighter?: Part[] } {
   const photos = [...lead.attachments, ...lead.messages.flatMap((m) => m.attachments)].filter(isPhoto).slice(-MAX_PHOTOS);
   const content = (images: typeof photos): Part[] => [
     ...images.map((p) => ({ type: 'image' as const, url: p.url })),
-    { type: 'text', text: `${describe(lead, images.length)}\n\n${task}` },
+    { type: 'text', text: `${describe(lead, images.length, slots)}\n\n${task}` },
   ];
   return { content: content(photos), lighter: photos.length ? content([]) : undefined };
 }
 
-export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish = '', current = ''): Promise<Draft> {
+const nowInNewYork = () =>
+  `It is ${new Date().toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'full', timeStyle: 'short' })} in New York.`;
+const idsOf = (offers: unknown): string[] => (Array.isArray(offers) ? offers.map(String) : []);
+
+/** `slots` are the free visit times, null when the calendar isn't known. */
+export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish: string, current: string, slots: Slot[] | null): Promise<Draft> {
   const task = [
+    slots && nowInNewYork(),
     current && `<current_draft>\n${current}\n</current_draft>`,
     wish && `<owner_wish>\n${wish}\n</owner_wish>`,
     current ? 'Rewrite the current draft.' : 'Write the next reply to this customer.',
   ].filter(Boolean).join('\n\n');
-  const { reply, russian } = await askJson<Partial<Draft>>(model, { system: systemPrompt(rules), schema: SCHEMA, ...ask(lead, task) });
+  const { reply, russian, offers } = await askJson<Partial<Draft & { offers: string[] }>>(model, {
+    system: systemPrompt(rules, slots !== null), schema: SCHEMA, ...ask(lead, task, slots),
+  });
   if (typeof reply !== 'string' || !reply.trim() || typeof russian !== 'string') throw new AiError('ИИ не смог написать черновик. Попробуйте ещё раз');
-  return { reply: reply.trim(), russian: russian.trim() };
+  // The owner may have named a time in the wish, so without a calendar there is nothing to check against.
+  const warning = slots && offerFlaw(reply, idsOf(offers), slots, customerWords(lead));
+  return { reply: reply.trim(), russian: russian.trim(), ...(warning && { warning }) };
 }
 
 /** What to do without the owner. An empty `reply` means keep silent. */
-export interface Decision extends Draft {
+export interface Decision {
+  reply: string;
+  russian: string;
+  /** Ids of the free times in the reply. */
+  offers: string[];
   finished: boolean;
   reason: string;
 }
@@ -68,8 +88,9 @@ const DECISION = {
   type: 'object',
   properties: {
     send: { type: 'boolean' }, finished: { type: 'boolean' }, reason: { type: 'string' }, reply: { type: 'string' }, russian: { type: 'string' },
+    offers: OFFERS,
   },
-  required: ['send', 'finished', 'reason', 'reply', 'russian'],
+  required: ['send', 'finished', 'reason', 'reply', 'russian', 'offers'],
   additionalProperties: false,
 };
 
@@ -91,15 +112,15 @@ function flaw(reply: string, lead: Lead, rules: Rules): string {
 }
 
 /** Decides on a message nobody will check before it's sent. */
-export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: keyof typeof TASKS): Promise<Decision> {
-  const now = new Date().toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'full', timeStyle: 'short' });
+export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: keyof typeof TASKS, slots: Slot[] | null): Promise<Decision> {
   const got = await askJson<Partial<Decision> & { send?: boolean }>(model, {
-    system: autoPrompt(rules), schema: DECISION, ...ask(lead, `It is ${now} in New York. ${TASKS[kind]}`),
+    system: autoPrompt(rules, slots !== null), schema: DECISION, ...ask(lead, `${nowInNewYork()} ${TASKS[kind]}`, slots),
   });
   const reason = typeof got.reason === 'string' ? got.reason.trim().slice(0, 300) : '';
-  const silent = (why: string): Decision => ({ reply: '', russian: '', finished: true, reason: why });
+  const silent = (why: string): Decision => ({ reply: '', russian: '', offers: [], finished: true, reason: why });
   const reply = typeof got.reply === 'string' ? got.reply.trim() : '';
   if (got.send !== true || !reply) return silent(reason || 'ИИ решил не отвечать.');
-  const wrong = flaw(reply, lead, rules);
-  return wrong ? silent(wrong) : { reply, russian: (got.russian ?? '').trim(), finished: got.finished === true, reason };
+  const offers = idsOf(got.offers);
+  const wrong = flaw(reply, lead, rules) || offerFlaw(reply, offers, slots, customerWords(lead));
+  return wrong ? silent(wrong) : { reply, russian: (got.russian ?? '').trim(), offers, finished: got.finished === true, reason };
 }

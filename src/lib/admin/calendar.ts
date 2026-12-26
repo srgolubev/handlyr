@@ -12,8 +12,8 @@ const MAX_PAGES = 5;
 const DAY_MINUTES = 24 * 60;
 /** How long an item without an end is taken to last. */
 const NO_END = 2 * 60 * 60_000;
-/** A part of an address that is inside a building, not a street or a city. */
-const UNIT = /^(#|(apt|apartment|unit|suite|ste|floor|fl)(?![a-z]))|\b(floor|fl)\.?$/i;
+/** A part of an address that is inside a building, not a street or a city. "5 Example St 2nd Floor" is a street. */
+const UNIT = /^(#|(apt|apartment|unit|suite|ste|floor|fl)(?![a-z]))|^(?!\d[\d-]*[a-z]?\s+(?!(floor|fl)\b)).*\b(floor|fl)\.?$/i;
 /** All-day notes about money. They don't take up time. */
 const REMINDERS = ['InvoiceReminder', 'QuoteReminder'];
 

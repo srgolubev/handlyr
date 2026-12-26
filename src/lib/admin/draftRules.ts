@@ -31,6 +31,9 @@ CLOSING: If the customer declined, hired someone else, asked to stop or will wri
   facts: 'Sergei has experience assembling IKEA PAX wardrobes. Never give a number of them or years of experience.',
 };
 
+const NO_CALENDAR = `TIME: You can't see the owner's calendar. Never say a time is free or booked unless the owner's wish gives it.`;
+const FREE_TIMES = `TIME: "free_times" lists the only visit start times that are free, in New York time. When a visit is the natural next step, offer up to three of them and return their ids in "offers". If the customer wants a time that isn't listed, offer the nearest listed ones. Never say a time is booked or confirmed: the owner confirms it. When the customer agrees to a time, say you'll confirm it shortly and offer nothing new. If "free_times" is empty, don't offer a time. When you repeat a listed time the customer agreed to, return its id in "offers" too.`;
+
 /** What stays true for any business, whatever the settings say. */
 const CORE = `You draft replies for the owner of a small service business. Customers write to the owner on Thumbtack. The owner reads every draft, edits it if needed, and sends it.
 
@@ -42,9 +45,7 @@ Return two fields:
 
 PHOTOS: "photos_attached" tells how many photos you can actually see. If there are more than that, or none, don't claim to have seen them, don't mention technical problems and don't ask to resend. If something essential is only in a photo you can't see, ask for one short description.
 
-HONESTY: Never invent a price, total, duration, discount, included materials, experience, licenses or insurance. Hours chosen by the customer are only their guess. If the customer asks something neither the lead nor the settings answer, say honestly that it needs confirming.
-
-TIME: You can't see the owner's calendar. Never say a time is free or booked unless the owner's wish gives it.`;
+HONESTY: Never invent a price, total, duration, discount, included materials, experience, licenses or insurance. Hours chosen by the customer are only their guess. If the customer asks something neither the lead nor the settings answer, say honestly that it needs confirming.`;
 
 const SECTIONS: [keyof Rules, string][] = [
   ['how', 'HOW TO REPLY'],
@@ -54,7 +55,7 @@ const SECTIONS: [keyof Rules, string][] = [
   ['facts', 'CONFIRMED FACTS ABOUT THE BUSINESS'],
 ];
 
-const HONESTY_AND_TIME = CORE.slice(CORE.indexOf('PHOTOS:'));
+const HONESTY = CORE.slice(CORE.indexOf('PHOTOS:'));
 
 /** For messages nobody reads before they are sent. When in doubt it must keep silent. */
 const AUTO_CORE = `You answer customers for the owner of a small service business on Thumbtack. Your message is sent to the customer right away: nobody checks it first. The owner looks at the chat later and takes over whenever you stop.
@@ -77,5 +78,6 @@ Name only prices written in the settings, exactly as written there. Don't add th
 const withSettings = (core: string, r: Rules) =>
   [core, ...SECTIONS.filter(([key]) => r[key].trim()).map(([key, title]) => `${title}\n${r[key].trim()}`)].join('\n\n');
 
-export const systemPrompt = (r: Rules) => withSettings(CORE, r);
-export const autoPrompt = (r: Rules) => withSettings(`${AUTO_CORE}\n\n${HONESTY_AND_TIME}`, r);
+/** `calendar`: the lead comes with the owner's free times. */
+export const systemPrompt = (r: Rules, calendar: boolean) => withSettings(`${CORE}\n\n${calendar ? FREE_TIMES : NO_CALENDAR}`, r);
+export const autoPrompt = (r: Rules, calendar: boolean) => withSettings(`${AUTO_CORE}\n\n${HONESTY}\n\n${calendar ? FREE_TIMES : NO_CALENDAR}`, r);

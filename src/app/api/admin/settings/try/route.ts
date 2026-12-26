@@ -32,7 +32,7 @@ export async function POST(req: Request) {
     createdAt: messages[0].sentAt, messages, status: 'open', answeredAt: '',
   };
   try {
-    return NextResponse.json(await draftReply(lead, rules, model));
+    return NextResponse.json(await draftReply(lead, rules, model, '', '', null));
   } catch (e) {
     if (e instanceof AiError) return bad(e.message, 502);
     throw e;

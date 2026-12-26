@@ -8,7 +8,7 @@ import { call } from '../api';
 import Icon from '../Icon';
 import Sheet from '../Sheet';
 import Account from './Account';
-import Chat, { type LeadChange } from './Chat';
+import Chat, { type LeadChange, type Suggestion } from './Chat';
 import Connection from './Connection';
 import { when } from './format';
 import Import from './Import';
@@ -55,7 +55,9 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   const [notice, setNotice] = useState('');
   // Kept here, so leaving a chat doesn't lose what was typed.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [suggested, setSuggested] = useState<Record<string, { reply: string; russian: string }>>({});
+  const [suggested, setSuggested] = useState<Record<string, Suggestion | undefined>>({});
+  /** The same texts as `drafts`, for when a suggestion arrives. */
+  const field = useRef<Record<string, string>>({});
   /** Counts replies per lead, so a suggestion that comes after a reply is dropped. */
   const sent = useRef<Record<string, number>>({});
   const suffix = `?env=${env}`;
@@ -170,19 +172,28 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     return body.lead as Lead;
   }
 
+  function setDraft(id: string, text: string) {
+    field.current[id] = text;
+    setDrafts((d) => ({ ...d, [id]: text }));
+  }
+
   /** Without a wish it only fills an empty field; with one it rewrites the text. */
   async function suggest(id: string, wish = '', current = '') {
     const before = sent.current[id];
-    const draft = await call<{ reply: string; russian: string }>(`/api/admin/leads/${id}/draft${suffix}`, 'POST', { wish, current });
+    const draft = await call<Suggestion>(`/api/admin/leads/${id}/draft${suffix}`, 'POST', { wish, current });
     if (sent.current[id] !== before) return;
+    // What the owner typed in the meantime stays.
+    const typed = field.current[id];
+    if (typed?.trim() && typed !== current) return;
     setSuggested((s) => ({ ...s, [id]: draft }));
-    setDrafts((d) => ({ ...d, [id]: d[id]?.trim() && d[id] !== current ? d[id] : draft.reply }));
+    setDraft(id, draft.reply);
   }
 
   async function send(id: string, text: string) {
     const { lead } = await call<{ lead: Lead }>(`/api/admin/leads/${id}/messages${suffix}`, 'POST', { text });
     sent.current[id] = (sent.current[id] ?? 0) + 1;
-    setDrafts((d) => ({ ...d, [id]: '' }));
+    setDraft(id, '');
+    setSuggested((s) => ({ ...s, [id]: undefined }));
     replace(lead);
   }
 
@@ -294,7 +305,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
           key={opened.id} lead={opened} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onDelete={remove}
           onTranslate={canTranslate ? translate : undefined}
           api={authorized ? {
-            draft: drafts[opened.id] ?? '', onDraft: (text) => setDrafts((d) => ({ ...d, [opened.id]: text })), onLoad: loadHistory, onSend: send,
+            draft: drafts[opened.id] ?? '', onDraft: (text) => setDraft(opened.id, text), onLoad: loadHistory, onSend: send,
             suggested: suggested[opened.id], onSuggest: canDraft ? suggest : undefined, ready,
           } : undefined}
         />

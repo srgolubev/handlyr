@@ -1,10 +1,12 @@
 import 'server-only';
 import { unattendedModel } from './ai';
 import { AiError } from './aiError';
+import { freeTimes } from './calendar';
 import { hasClaude } from './claude';
 import { decide } from './draft';
 import { editLead, readLeads } from './leadStore';
 import { isAutoSent, mergeMessages, stopAuto, type Auto, type Lead, type LeadEvent, type TtEnv } from './leads';
+import { customerWords, namesTime, offerFlaw } from './offer';
 import { isReady, profileOf, rulesFor, type Rules } from './rules';
 import { readSettings } from './settingsStore';
 import { fetchMessages, sendMessage, ThumbtackError } from './thumbtackApi';
@@ -125,7 +127,7 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
   if (kind === 'reply' && lead.auto.replies >= MAX_REPLIES) return void (await stop(id, 'ИИ уже ответил два раза. Дальше отвечайте сами.'));
   if ((await sentToday()) >= DAY_LIMIT) return void (await stop(id, `За сутки ушло ${DAY_LIMIT} автоматических сообщений. Проверьте чаты.`));
 
-  const { reply, russian, finished, reason } = await decide(lead, rules, await unattendedModel(), kind);
+  const { reply, russian, offers, finished, reason } = await decide(lead, rules, await unattendedModel(), kind, await freeTimes(lead));
   if (!reply) return void (await stop(id, reason));
 
   // The AI took a while. Look again before anything goes out.
@@ -135,6 +137,11 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
   if (changed) return void (await stop(id, changed, Boolean(latest.slotBooked)));
   if (fromCustomer(latest).length !== known.length) {
     return void (await change(id, () => ({ replyAt: iso(Date.now() + QUIET), followUpAt: undefined })));
+  }
+  // A time may have been taken meanwhile. Before the last question: nothing slow may come between it and sending.
+  if (offers.length || namesTime(reply)) {
+    const wrong = offerFlaw(reply, offers, await freeTimes(latest), customerWords(latest));
+    if (wrong) return void (await stop(id, wrong));
   }
   const still = await permission(latest);
   if (typeof still === 'string') return void (await stop(id, still));

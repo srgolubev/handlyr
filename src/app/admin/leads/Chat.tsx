@@ -27,6 +27,15 @@ const THEIRS = 'self-start rounded-bl-md bg-white';
 const BUBBLE = 'max-w-[85%] rounded-[20px] px-3.5 py-2 lg:max-w-[70%]';
 const SERVICE = 'mx-auto max-w-[90%] rounded-2xl bg-white/85 px-3.5 py-1.5 text-center text-[13px] text-neutral-600';
 
+export interface Suggestion {
+  reply: string;
+  russian: string;
+  /** What is wrong with the times in it. */
+  warning?: string;
+  /** Jobber is connected but didn't answer. */
+  noSchedule?: boolean;
+}
+
 export type LeadChange = { status?: LeadStatus; lostBy?: Lead['lostBy']; answered?: true; resend?: true; rules?: ProfileId; stopAuto?: true };
 
 function Files({ list, light = false }: { list: Attachment[]; light?: boolean }) {
@@ -63,7 +72,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
     onDraft: (text: string) => void;
     onLoad: (id: string) => Promise<Lead>;
     onSend: (id: string, text: string) => Promise<void>;
-    suggested?: { reply: string; russian: string };
+    suggested?: Suggestion;
     onSuggest?: (id: string, wish?: string, current?: string) => Promise<void>;
     /** Businesses whose reply settings are filled in. */
     ready: Record<ProfileId, boolean>;
@@ -326,6 +335,11 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
               {api.suggested && api.suggested.reply === api.draft && (
                 <p className="mx-1 mb-2 max-h-28 overflow-y-auto border-l-3 border-primary-600 pl-3 text-sm text-neutral-600"><b className="block text-[13px] text-primary-700">По-русски</b>{api.suggested.russian}</p>
               )}
+              {/* Always here: a screen reader announces only what changes inside. */}
+              <div role="status">
+                {api.draft.trim() && api.suggested?.warning && <p className="px-2 pb-2 text-sm font-medium text-error">{api.suggested.warning}</p>}
+                {api.draft.trim() && api.suggested?.noSchedule && <p className="px-2 pb-2 text-sm font-medium text-error">Расписание Jobber не загрузилось, время в ответе не проверено</p>}
+              </div>
               {aiReady && (wishing ? (
                 <div className="mb-2 flex items-center gap-1.5">
                   <button type="button" onClick={() => setWishing(false)} aria-label="Закрыть подсказку для ИИ" className={`${ROUND} text-neutral-600`}><Icon name="close" size={20} /></button>

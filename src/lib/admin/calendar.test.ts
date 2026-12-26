@@ -255,6 +255,10 @@ test('the place of a lead is its street address, else its ZIP code', () => {
     ['#3, Testville, NY 11201', '11201', '11201'],
     ['2nd Floor, Testville, NY 11201', '11201', '11201'],
     ['Floor 2, Testville, NY', '', ''],
+    ['3rd and 4th Floor, Testville, NY 11201', '11201', '11201'],
+    // The floor may be written into the street line.
+    ['5 Example St 2nd Floor, Testville, NY 11201', '5 Example St 2nd Floor, Testville, NY 11201', '11201'],
+    ['12-34 Example St 2nd Fl., NY 11201', '12-34 Example St 2nd Fl., NY 11201', '11201'],
     ['5 Unity Rd, Testville, NY 11201', '5 Unity Rd, Testville, NY 11201', '11201'],
   ];
   for (const [address, place, zip] of cases) assert.deepEqual(placeOf(lead(address)), { place, zip }, address);
