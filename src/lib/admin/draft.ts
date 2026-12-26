@@ -151,23 +151,32 @@ export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: key
 }
 
 const EXTRACTED = ['name', 'phone', 'street', 'apt', 'city', 'state', 'zip', 'start', 'title', 'notes'] as const;
-export type Extracted = Pick<BookingForm, (typeof EXTRACTED)[number]>;
+/** `minutes` is a guess at the length of the visit, 0 when the work doesn't tell. */
+export type Extracted = Pick<BookingForm, (typeof EXTRACTED)[number]> & { minutes: number };
 
 const BOOKING = {
   type: 'object',
-  properties: Object.fromEntries(EXTRACTED.map((key) => [key, { type: 'string' }])),
-  required: [...EXTRACTED],
+  properties: { ...Object.fromEntries(EXTRACTED.map((key) => [key, { type: 'string' }])), minutes: { type: 'integer' } },
+  required: [...EXTRACTED, 'minutes'],
   additionalProperties: false,
 };
+
+const [SHORTEST_VISIT, LONGEST_VISIT] = [30, 480];
+function visitMinutes(value: unknown): number {
+  const minutes = Number(value);
+  return minutes >= SHORTEST_VISIT && minutes <= LONGEST_VISIT ? Math.ceil(minutes / 30) * 30 : 0;
+}
 
 const inNewYork = (iso: string) =>
   new Date(iso).toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'full', timeStyle: 'short' });
 
-/** What was agreed in the chat, for the booking form. Unlike a reply, this needs the phone and address. */
+/**
+ * What was agreed in the chat, for the booking form. Unlike a reply, this needs the address.
+ * Thumbtack's number stays here: it isn't the customer's own.
+ */
 export async function extractBooking(lead: Lead, model: AiModel): Promise<Extracted> {
   const known = JSON.stringify({
     customer_name: nameOf(lead),
-    phone_from_thumbtack: lead.phone,
     address: lead.address,
     service: lead.category,
     request: lead.description,
@@ -182,7 +191,7 @@ export async function extractBooking(lead: Lead, model: AiModel): Promise<Extrac
   const said = Object.fromEntries(EXTRACTED.map((key) => {
     const value = got?.[key];
     return [key, typeof value === 'string' ? value.trim().slice(0, LIMITS[key]) : ''];
-  })) as Extracted;
+  })) as Omit<Extracted, 'minutes'>;
   // Both sides must have agreed, so a customer writing alone hasn't settled anything.
   const answered = lead.messages.some((m) => m.from === 'business');
   return {
@@ -191,5 +200,6 @@ export async function extractBooking(lead: Lead, model: AiModel): Promise<Extrac
     state: /^[a-z]{2}$/i.test(said.state) ? said.state.toUpperCase() : '',
     zip: /^\d{5}(-\d{4})?$/.test(said.zip) ? said.zip : '',
     start: answered && (nyMoment(said.start) ?? 0) > Date.now() ? said.start : '',
+    minutes: visitMinutes(got?.minutes),
   };
 }

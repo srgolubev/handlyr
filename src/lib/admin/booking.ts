@@ -1,12 +1,13 @@
 import 'server-only';
-import { checkTime, plainStreet } from './bookingDraft';
-import { firstNameOf, fixedFields, isFixed, isPast, sameText, type BookingForm } from './bookingForm';
+import { checkTime } from './bookingDraft';
+import { firstNameOf, fixedFields, isFixed, isPast, isSameChoice, type BookingForm } from './bookingForm';
 import { normalizePhone } from './contacts';
 import { reread } from './conversation';
 import { JobberError, jobber } from './jobberApi';
 import { confirmationProblem, isBookable, lastFromCustomer, mergeMessages, stopAuto, type Booking, type Lead } from './leads';
 import { editLead, readLeads } from './leadStore';
 import { namesOtherTime } from './offer';
+import { placeFromJobber, placeLine, samePlace, sameText, type JobberAddress } from './place';
 import { reportStatus } from './report';
 import { nyMoment } from './slots';
 import { isAuthorized, sendMessage, ThumbtackError } from './thumbtackApi';
@@ -48,15 +49,16 @@ class TimeWarning extends Error {}
 
 interface Page<T> { nodes: T[]; pageInfo: { hasNextPage: boolean } }
 interface Phone { number: string; normalizedPhoneNumber: string | null }
-interface Property { id: string; address: { street1: string | null; street2: string | null; postalCode: string | null } | null }
-interface Client { id: string; phones: Phone[]; clientProperties: Page<Property> }
+interface OwnPhone extends Phone { id: string }
+interface Property { id: string; address: JobberAddress | null }
+interface Client { id: string; phones: OwnPhone[]; clientProperties: Page<Property> }
 interface Job { id: string; jobberWebUri: string }
 interface ClientJob extends Job { createdAt: string; property: { id: string } | null; request: { id: string } | null }
 interface Visit { id: string; startAt: string | null; endAt: string | null }
 
 const CLIENT = `fragment Booked on Client {
-  id phones { number normalizedPhoneNumber }
-  clientProperties(first: 100) { nodes { id address { street1 street2 postalCode } } pageInfo { hasNextPage } }
+  id phones { id number normalizedPhoneNumber primary }
+  clientProperties(first: 100) { nodes { id address { street1 street2 city province postalCode } } pageInfo { hasNextPage } }
 }`;
 const READ_USER = 'query BookingUser { user { id } }';
 const READ_REQUEST = `query BookingRequest($id: EncodedId!) { request(id: $id) { client { ...Booked } } }
@@ -116,14 +118,19 @@ function only<T>(found: T[]): T | undefined {
   return found[0];
 }
 
-const hasPhone = (phones: Phone[], phone: string) => phones.some((p) => normalizePhone(p.normalizedPhoneNumber || p.number) === phone);
+const isPhone = (phone: string) => (p: Phone) => phone !== '' && normalizePhone(p.normalizedPhoneNumber || p.number) === phone;
+const hasPhone = (phones: Phone[], phone: string) => phones.some(isPhone(phone));
 
-/** "Apt. 2", "#2" and "2" are the same. */
-const plainUnit = (unit: string) => unit.toLowerCase().replace(/^\s*(#|(apt|apartment|unit|suite|ste)\b\.?)\s*#?/, '').trim();
-const isAt = ({ address: a }: Property, f: BookingForm) => a !== null
-  && plainStreet(a.street1 ?? '') === plainStreet(f.street) && plainUnit(a.street2 ?? '') === plainUnit(f.apt)
-  && (a.postalCode ?? '').trim().slice(0, 5) === f.zip.slice(0, 5);
-const addressLine = (f: BookingForm) => [f.street, f.apt, f.city, f.state, f.zip].filter(Boolean).join(', ');
+/** What makes the customer's own number the main one, in the place of Thumbtack's `relay`. Nothing when the card is fine. Other numbers stay. */
+function phoneChange(phones: OwnPhone[], phone: string, relay: string) {
+  if (!phone || phone === relay) return undefined;
+  const own = phones.find(isPhone(phone));
+  const relays = phones.filter(isPhone(relay));
+  if (own) return relays.length ? { phonesToEdit: [{ id: own.id, primary: true }], phonesToDelete: relays.map((p) => p.id) } : undefined;
+  return relays.length ? { phonesToEdit: [{ id: relays[0].id, number: phone, primary: true }] } : { phonesToAdd: [{ number: phone, primary: true }] };
+}
+
+const isAt = ({ address }: Property, f: BookingForm) => address !== null && samePlace(placeFromJobber(address), f);
 
 const jobIds = ({ id, jobberWebUri: url }: Job): Partial<Booking> =>
   ({ jobId: id, jobUrl: url?.startsWith('https://secure.getjobber.com/') ? url : undefined });
@@ -182,15 +189,16 @@ async function run(id: string, form: BookingForm, seen: string, read: string): P
   if (lead.booking?.visitId && !isBookable(lead)) return { lead, problem: confirmationProblem(lead) || undefined };
 
   const old = lead.booking;
-  if (fixedFields(old, form.requestId).some((key) => old?.form?.[key] !== form[key])) {
+  // A form saved before a field was added doesn't have it.
+  if (fixedFields(old, form).some((key) => (old?.form?.[key] ?? '') !== form[key])) {
     throw new Stop('Часть данных уже отправлена в Jobber, а в форме они другие. Откройте форму ещё раз.');
   }
   const otherTime = namesOtherTime(form.message, form.start, form.end, firstNameOf(form.name));
   if (otherTime) throw new Stop(`В сообщении клиенту другое время: «${otherTime}».`);
-  /** What is known to exist. Records made for another request are of no use. */
+  /** What is known to exist. Records made for another request or client are of no use. */
   let known: Booking = { at: old?.at ?? new Date().toISOString() };
-  const isSameRequest = old?.form?.requestId === form.requestId;
-  if (old && isSameRequest) known = { ...old, pending: undefined, pendingAt: undefined };
+  const isSameClient = isSameChoice(old?.form, form);
+  if (old && isSameClient) known = { ...old, pending: undefined, pendingAt: undefined };
   const isRecent = (at: string) => Date.parse(at) >= Date.parse(known.at) - SKEW;
 
   async function write(change: Partial<Booking>, starting = false): Promise<Lead> {
@@ -257,35 +265,36 @@ async function run(id: string, form: BookingForm, seen: string, read: string): P
       client = (await look<{ request: { client: Client | null } | null }>(READ_REQUEST, { id: form.requestId })).request?.client;
       if (!client) throw new Stop('Этой заявки уже нет в Jobber. Выберите другую.');
     } else {
-      const clientId = known.clientId ?? (isSameRequest && old?.pending === 'client' ? await findClient(form, isRecent, known.at) : undefined);
+      const clientId = form.clientId || known.clientId || (isSameClient && old?.pending === 'client' ? await findClient(form, isRecent, known.at) : undefined);
       if (clientId) {
         ({ client } = await look<{ client: Client | null }>(READ_CLIENT, { id: clientId }));
-        if (!client) throw new Stop(GONE);
+        if (!client) throw new Stop(form.clientId ? 'Этого клиента уже нет в Jobber. Выберите другого.' : GONE);
       }
     }
     if (client && client.id !== known.clientId) known = { at: known.at, clientId: client.id };
     if (form.requestId) refuseSecond(await jobsOfClient());
 
+    // A client made here got the phone at once. If it's gone, the owner changed it in Jobber.
+    const phones = client && (form.requestId || form.clientId) ? phoneChange(client.phones, form.phone, normalizePhone(lead.phone)) : undefined;
     if (!client) {
-      if (isSameRequest) letSettle('client');
+      if (isSameClient) letSettle('client');
       if (form.phone) {
         const { clientPhones } = await look<{ clientPhones: Page<Phone> }>(READ_PHONES, { phone: form.phone });
         if (hasPhone(nodesOf(clientPhones), form.phone)) throw new Stop('В Jobber уже есть клиент с этим телефоном. Выберите его заявку или запишите визит в Jobber.');
       }
       const [firstName, ...rest] = form.name.split(/\s+/);
-      const phones = form.phone ? [{ number: form.phone, primary: true }] : undefined;
-      await step<{ clientCreate?: { client?: { id: string } | null } }>('client', CREATE_CLIENT, { input: { firstName, lastName: rest.join(' ') || undefined, phones } },
+      const own = form.phone ? [{ number: form.phone, primary: true }] : undefined;
+      await step<{ clientCreate?: { client?: { id: string } | null } }>('client', CREATE_CLIENT, { input: { firstName, lastName: rest.join(' ') || undefined, phones: own } },
         (data) => (data.clientCreate?.client ? { clientId: data.clientCreate.client.id } : undefined));
-    } else if (form.requestId && form.phone && !hasPhone(client.phones, form.phone)) {
-      // A client made here got the phone at once. If it's gone, the owner changed it in Jobber.
-      if (isSameRequest) {
+    } else if (phones) {
+      if (isSameClient) {
         letSettle('client');
         letSettle('property'); // this step would take its place in what is written down
       }
-      await step('client', EDIT_CLIENT, { id: client.id, input: { phonesToAdd: [{ number: form.phone, primary: false }] } }, () => ({}));
+      await step('client', EDIT_CLIENT, { id: client.id, input: phones }, () => ({}));
     }
 
-    const address = addressLine(form);
+    const address = placeLine(form);
     if (known.address !== address) known = { ...known, address, propertyId: undefined };
     if (!known.propertyId && client) {
       const same = nodesOf(client.clientProperties).filter((p) => isAt(p, form));

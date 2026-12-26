@@ -2,13 +2,15 @@ import 'server-only';
 import { AiError } from './aiError';
 import type { AiModel } from './aiModels';
 import {
-  bookingErrors, confirmation, endFrom, firstNameOf, isUsPhone, matchRequests, nameOf, type BookingForm, type JobberRequest,
+  bookingErrors, confirmation, endFrom, fillFrom, firstNameOf, isUsPhone, matchRequests, nameOf,
+  type BookingForm, type Card, type Choice, type JobberClient, type JobberRequest, type Said,
 } from './bookingForm';
 import { addressOf, partsOf, readBusy } from './calendar';
 import { formatPhone, normalizePhone } from './contacts';
 import { extractBooking, type Extracted } from './draft';
 import { JobberError, jobber } from './jobberApi';
 import type { Lead } from './leads';
+import { fillPlace, placeFromJobber, samePlace, sameText, tidyPlace, type JobberAddress, type Place } from './place';
 import { readSchedule } from './scheduleStore';
 import { fits, inHours, nyDate, nyMoment, nyTime } from './slots';
 import { drivesFor } from './travel';
@@ -24,30 +26,60 @@ const MAX_PAGES = 5;
 export interface BookingDraft {
   form: BookingForm;
   requests: JobberRequest[];
+  /** Other clients with the customer's name. */
+  clients: JobberClient[];
+  /** What the address and phone were filled from, for when the owner chooses another client. */
+  said: Said;
+  /** The request was chosen here, and somebody else has the same name. */
+  namesake: boolean;
   /** What is wrong with the time. */
   warning: string;
   /** What couldn't be loaded. */
   problems: string[];
   /** Length of a new visit, in minutes. */
   duration: number;
+  /** The AI guessed that length. */
+  estimated: boolean;
+}
+
+interface JobberCard {
+  id: string;
+  name: string | null;
+  phones: { number: string; normalizedPhoneNumber: string | null }[];
+  clientProperties: { nodes: { address: JobberAddress | null }[]; pageInfo: { hasNextPage: boolean } };
 }
 
 interface Page {
   requests: {
     nodes: {
       id: string; title: string | null; createdAt: string;
-      client: { id: string; name: string | null; phones: { number: string; normalizedPhoneNumber: string | null }[] } | null;
+      client: JobberCard | null;
     }[];
     pageInfo: { hasNextPage: boolean; endCursor: string | null };
   };
 }
 
+const card = (addresses: number) => `id name phones { number normalizedPhoneNumber }
+      clientProperties(first: ${addresses}) { nodes { address { street1 street2 city province postalCode } } pageInfo { hasNextPage } }`;
+
 const query = (from: number) => `query ReadRequests($after: String) {
   requests(first: 50, after: $after, filter: { createdAt: { after: "${new Date(from).toISOString()}" } }) {
-    nodes { id title createdAt client { id name phones { number normalizedPhoneNumber } } }
+    nodes { id title createdAt client { ${card(10)} } }
     pageInfo { hasNextPage endCursor }
   }
 }`;
+/** The search is free text and brings more than the name. */
+const FIND_CLIENTS = `query ReadClients($name: String!) {
+  clients(first: 50, searchTerm: $name) { nodes { ${card(20)} } pageInfo { hasNextPage } }
+}`;
+
+function readCard({ name, phones, clientProperties: { nodes, pageInfo } }: JobberCard): Card {
+  const places = nodes.flatMap(({ address }) => (address?.street1?.trim() ? [placeFromJobber(address)] : []));
+  return {
+    name: name ?? '', phones: phones.map((p) => p.normalizedPhoneNumber || p.number), more: pageInfo.hasNextPage,
+    places: places.filter((p, i) => places.findIndex((other) => samePlace(p, other)) === i),
+  };
+}
 
 /** Requests created within a week of the lead. Throws rather than return a part: a missed one means a second client. */
 async function readRequests(lead: Lead): Promise<JobberRequest[]> {
@@ -60,13 +92,20 @@ async function readRequests(lead: Lead): Promise<JobberRequest[]> {
     for (const { id, title, createdAt, client } of requests.nodes) {
       const away = Math.abs(Date.parse(createdAt) - created);
       if (!client || !(away <= AROUND)) continue;
-      const phones = client.phones.map((p) => p.normalizedPhoneNumber || p.number);
-      found.push({ id, clientId: client.id, name: client.name ?? '', phones, title: title ?? '', createdAt });
+      found.push({ id, clientId: client.id, ...readCard(client), title: title ?? '', createdAt });
     }
     if (!requests.pageInfo.hasNextPage) return found;
     after = requests.pageInfo.endCursor;
   }
   throw new JobberError('В Jobber слишком много заявок');
+}
+
+/** Clients with exactly this name. `all` is false when there may be more of them. */
+async function readClients(name: string): Promise<{ found: JobberClient[]; all: boolean }> {
+  type Found = { clients: { nodes: JobberCard[]; pageInfo: { hasNextPage: boolean } } };
+  const { clients } = await jobber<Found>(FIND_CLIENTS, { name }, BUDGET);
+  const found = clients.nodes.filter((c) => sameText(c.name ?? '') === sameText(name)).map((c) => ({ id: c.id, ...readCard(c) }));
+  return { found, all: !clients.pageInfo.hasNextPage };
 }
 
 // The class only: a message may quote names or addresses.
@@ -93,33 +132,14 @@ export async function checkTime(f: BookingForm): Promise<string> {
   return found.filter(Boolean).join(' ');
 }
 
-const PLACE = ['street', 'apt', 'city', 'state', 'zip'] as const;
-type Place = Pick<BookingForm, (typeof PLACE)[number]>;
-
-const SHORT: Record<string, string> = {
-  street: 'st', avenue: 'ave', av: 'ave', road: 'rd', boulevard: 'blvd', drive: 'dr', place: 'pl', court: 'ct', lane: 'ln', parkway: 'pkwy',
-  terrace: 'ter', highway: 'hwy', square: 'sq', north: 'n', south: 's', east: 'e', west: 'w',
-};
-/** A street to compare: "5 East Example Street" and "5 E. Example St" are the same. */
-export const plainStreet = (street: string) =>
-  street.toLowerCase().replace(/[.,]/g, ' ').trim().split(/\s+/).map((word) => SHORT[word] ?? word).join(' ');
-
-/** The address from the chat, completed from the lead when they don't contradict each other. */
-function mergePlaces(said: Place, known: Place): Place {
-  const differ = (a: string, b: string) => a !== '' && b !== '' && a.toLowerCase() !== b.toLowerCase();
-  const other = differ(plainStreet(said.street), plainStreet(known.street)) || differ(said.city, known.city)
-    || differ(said.state, known.state) || differ(said.zip.slice(0, 5), known.zip);
-  if (other) return said;
-  return Object.fromEntries(PLACE.map((key) => [key, said[key] || known[key]])) as unknown as Place;
-}
-
-const NOTHING: Extracted = { name: '', phone: '', street: '', apt: '', city: '', state: '', zip: '', start: '', title: '', notes: '' };
+const NOTHING: Extracted = { name: '', phone: '', street: '', apt: '', city: '', state: '', zip: '', start: '', title: '', notes: '', minutes: 0 };
+const placeOf = ({ street, apt, city, state, zip }: Place): Place => ({ street, apt, city, state, zip });
 
 /** The form for a lead. An unfinished booking opens as it was saved. */
 export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingDraft> {
   const saved = lead.booking?.form;
   const problems: string[] = [];
-  const [said, requests, { duration }] = await Promise.all([
+  const [got, requests, schedule] = await Promise.all([
     saved ? NOTHING : extractBooking(lead, model).catch((e) => {
       if (!(e instanceof AiError)) throw e;
       problems.push(`ИИ не заполнил форму: ${e.message}.`);
@@ -132,21 +152,46 @@ export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingD
     }),
     readSchedule(),
   ]);
+  const name = saved?.name || got.name || nameOf(lead);
+  const { found, all } = name ? await readClients(name).catch((e) => {
+    logFailure('clients not read', e);
+    problems.push('Клиенты Jobber не загрузились. Откройте форму ещё раз, чтобы не создать клиента повторно.');
+    return { found: [], all: null };
+  }) : { found: [], all: true };
+  if (all === false) problems.push('В Jobber слишком много клиентов с похожим именем, показаны не все. Проверьте там, нет ли нужного.');
+
   const { list, chosen } = matchRequests(lead, requests ?? []);
+  const requested = list.find((r) => r.id === (saved ? saved.requestId : chosen));
+  const clients = found.filter((c) => c.id !== requested?.clientId);
+
   if (saved) {
-    const form = { ...saved, phone: formatPhone(saved.phone) };
+    const form = { ...saved, clientId: saved.clientId ?? '', phone: formatPhone(saved.phone) };
     // A visit that is in the calendar, or may be, would overlap with itself.
     const warning = lead.booking?.visitId || lead.booking?.pending === 'visit' ? '' : await checkTime(form);
-    return { form, requests: list, warning, problems, duration };
+    const length = ((nyMoment(form.end) ?? 0) - (nyMoment(form.start) ?? 0)) / 60_000;
+    return {
+      form, requests: list, clients, said: { ...placeOf(form), phone: form.phone }, namesake: false, warning, problems,
+      duration: length > 0 ? length : schedule.duration, estimated: false,
+    };
   }
-  // Without any request it's a new client. Otherwise, or when they are unknown, the owner says so.
-  const requestId = chosen || (requests?.length === 0 ? '' : null);
-  const name = said.name || nameOf(lead);
-  const phone = said.phone || lead.phone;
-  const form: BookingForm = {
-    ...said, ...mergePlaces(said, partsOf(lead.address)),
-    name, phone: isUsPhone(phone) ? formatPhone(normalizePhone(phone)) : phone,
-    end: endFrom(said.start, duration), requestId, message: confirmation(firstNameOf(name), said.start).en,
+
+  const isFullName = /\S\s+\S/.test(name.trim());
+  const client = !chosen && all && isFullName && found.length === 1 ? found[0] : undefined;
+  // Nobody found makes it a new client. When somebody is, or it isn't known, the owner says so.
+  const isNew = requests?.length === 0 && all && !found.length;
+  const choice: Choice = { requestId: chosen || (client || isNew ? '' : null), clientId: client?.id ?? '' };
+
+  const said: Said = {
+    ...fillPlace(tidyPlace(placeOf(got)), [tidyPlace(partsOf(lead.address))]),
+    phone: isUsPhone(got.phone) ? formatPhone(normalizePhone(got.phone)) : '',
   };
-  return { form, requests: list, warning: await checkTime(form), problems, duration };
+  const duration = got.minutes || schedule.duration;
+  const form: BookingForm = {
+    name, start: got.start, title: got.title, notes: got.notes, ...fillFrom(said, requested ?? client, lead.phone), ...choice,
+    end: endFrom(got.start, duration), message: confirmation(firstNameOf(name), got.start).en,
+  };
+  return {
+    form, requests: list, clients, said, namesake: chosen !== '' && clients.length > 0, warning: await checkTime(form), problems,
+    duration, estimated: got.minutes > 0,
+  };
 }

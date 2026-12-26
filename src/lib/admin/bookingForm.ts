@@ -1,16 +1,12 @@
 // The form for scheduling a lead in Jobber. Shared by the chat and the API.
-import { normalizePhone } from './contacts';
+import { formatPhone, normalizePhone } from './contacts';
 import type { Booking, Lead } from './leads';
+import { fillPlace, placeLine, samePlace, sameText, type Place } from './place';
 import { nyDate, nyLocal, nyMoment } from './slots';
 
-export interface BookingForm {
+export interface BookingForm extends Place {
   name: string;
   phone: string;
-  street: string;
-  apt: string;
-  city: string;
-  state: string;
-  zip: string;
   /** New York time, 2026-12-29T10:00. */
   start: string;
   end: string;
@@ -18,27 +14,35 @@ export interface BookingForm {
   notes: string;
   /** Empty means a new client, null that nothing is chosen yet. */
   requestId: string | null;
+  /** A client chosen in Jobber without a request, empty otherwise. Missing in forms saved before it was added. */
+  clientId: string;
   message: string;
 }
 
 /** The longest text of each field. */
 export const LIMITS: Record<keyof BookingForm, number> = {
   name: 200, phone: 40, street: 300, apt: 300, city: 300, state: 40, zip: 10, start: 16, end: 16,
-  title: 200, notes: 5000, requestId: 200, message: 16_000,
+  title: 200, notes: 5000, requestId: 200, clientId: 200, message: 16_000,
 };
 const FIELDS = Object.keys(LIMITS) as (keyof BookingForm)[];
 
 /** What a job is made of. */
-export const FIXED = ['name', 'phone', 'street', 'apt', 'city', 'state', 'zip', 'title', 'requestId'] as const;
+export const FIXED = ['name', 'phone', 'street', 'apt', 'city', 'state', 'zip', 'title', 'requestId', 'clientId'] as const;
 /** Whether the job exists, or may exist. Then only the time, notes and message can still change. */
 export const isFixed = (b?: Booking) => Boolean(b && (b.jobId || b.pending === 'job'));
 
-/** The fields that can't change any more, when the form is for this request: what they made exists, or may exist. */
-export function fixedFields(b: Booking | undefined, requestId: string | null): readonly (keyof BookingForm)[] {
+/** Who the visit is for. */
+export type Choice = Pick<BookingForm, 'requestId' | 'clientId'>;
+export const isSameChoice = (a: Choice | undefined, b: Choice) =>
+  a !== undefined && a.requestId === b.requestId && (a.clientId ?? '') === (b.clientId ?? '');
+const NEW_CLIENT: Choice = { requestId: '', clientId: '' };
+
+/** The fields that can't change any more, when the form is for this client: what they made exists, or may exist. */
+export function fixedFields(b: Booking | undefined, choice: Choice): readonly (keyof BookingForm)[] {
   if (b?.visitId) return [...FIXED, 'start', 'end', 'notes'];
   if (isFixed(b)) return FIXED;
-  const isOurClient = b?.form?.requestId === '' && (b.clientId || b.pending === 'client');
-  return isOurClient && requestId === '' ? ['name', 'phone'] : [];
+  const isOurClient = isSameChoice(b?.form, NEW_CLIENT) && (b?.clientId || b?.pending === 'client');
+  return isOurClient && isSameChoice(choice, NEW_CLIENT) ? ['name', 'phone'] : [];
 }
 
 /** Whether this is the time of a visit that exists, or may exist. Its day may have passed. */
@@ -84,9 +88,15 @@ export function readForm(v: unknown): BookingForm | null {
       form[key] = null;
       continue;
     }
+    if (key === 'clientId' && value === undefined) {
+      form[key] = '';
+      continue;
+    }
     if (typeof value !== 'string' || value.length > LIMITS[key]) return null;
     form[key] = value.trim();
   }
+  // A request brings its own client.
+  if (form.requestId !== '') form.clientId = '';
   return form as unknown as BookingForm;
 }
 
@@ -98,11 +108,20 @@ export function parseBooking(v: unknown, saved?: Booking): BookingForm | string 
   return problem ?? { ...form, phone: normalizePhone(form.phone), state: form.state.toUpperCase() };
 }
 
-export interface JobberRequest {
-  id: string;
-  clientId: string;
+/** What the form needs of a client's card in Jobber. */
+export interface Card {
   name: string;
   phones: string[];
+  places: Place[];
+  /** It has more addresses than were read. */
+  more: boolean;
+}
+
+export interface JobberClient extends Card { id: string }
+
+export interface JobberRequest extends Card {
+  id: string;
+  clientId: string;
   title: string;
   createdAt: string;
 }
@@ -112,8 +131,6 @@ const NAMELESS = 'Без имени';
 export const nameOf = (lead: Lead) => (lead.name === NAMELESS ? '' : lead.name);
 
 const NEAR = 60 * MINUTE;
-/** A name to compare. */
-export const sameText = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase();
 
 /** The requests with the likely ones first, and the one that is clearly this lead's: the only one that matches at all. */
 export function matchRequests(lead: Lead, all: JobberRequest[]): { list: JobberRequest[]; chosen: string } {
@@ -128,6 +145,48 @@ export function matchRequests(lead: Lead, all: JobberRequest[]): { list: JobberR
     list: [...newest.filter((r) => likely.includes(r)), ...newest.filter((r) => !likely.includes(r))],
     chosen: likely.length === 1 ? likely[0].id : '',
   };
+}
+
+/** What is known from the chat and the lead, before looking at any card. */
+export type Said = Place & Pick<BookingForm, 'phone'>;
+
+/** The address and phone for this client. What the customer said goes first, `relay` is Thumbtack's number. */
+export function fillFrom(said: Said, card: Card | undefined, relay: string): Said {
+  const { phone, ...place } = said;
+  const others = new Set(card?.phones.map(normalizePhone).filter((p) => isUsPhone(p) && p !== normalizePhone(relay)));
+  return { ...fillPlace(place, card?.places ?? []), phone: phone || (others.size === 1 ? formatPhone([...others][0]) : '') };
+}
+
+/** The fields that stay the owner's. An emptied street asks for another address, any other emptied field is meant to be empty. */
+export const typedFields = (typed: ReadonlySet<string>, shown: Said): ReadonlySet<string> =>
+  new Set([...typed].filter((key) => key !== 'street' || shown.street.trim()));
+
+/** The same after the owner chose another client. `typed` are the fields the owner has written in: they stay. */
+export function refill(said: Said, shown: Said, typed: ReadonlySet<string>, card: Card | undefined, relay: string): Said {
+  const kept = Object.fromEntries(Object.entries(shown).filter(([key]) => typed.has(key)));
+  return { ...fillFrom({ ...said, ...kept }, card, relay), ...kept };
+}
+
+/** Whether the owner has to say which address of the card it is. */
+export const hasToPick = (said: Said, card: Card | undefined) =>
+  !said.street && Boolean(card?.places.length) && !fillPlace(said, card!.places).street;
+
+/** Where the address stands next to the client's card. `fromCard`: it was filled in from there. */
+export function addressNote(place: Place, card: Card | undefined, fromCard: boolean): string {
+  if (!card?.places.length || !place.street.trim()) return '';
+  if (card.places.some((p) => samePlace(p, place))) {
+    return fromCard ? 'Адрес из карточки Jobber. Проверьте, что он не изменился.' : 'Такой адрес уже есть в карточке Jobber.';
+  }
+  if (card.more) return '';
+  const known = card.places.map(placeLine).join('; ');
+  return card.places.length === 1 ? `В карточке Jobber другой адрес: ${known}. Этот добавлю как новый, старый останется.`
+    : `В карточке Jobber другие адреса: ${known}. Этот добавлю как новый, старые останутся.`;
+}
+
+/** Whether booking will put this phone in the place of Thumbtack's number. */
+export function replacesRelay(card: Card | undefined, phone: string, relay: string): boolean {
+  const [ours, theirs] = [phone, relay].map(normalizePhone);
+  return isUsPhone(ours) && theirs !== '' && ours !== theirs && Boolean(card?.phones.some((p) => normalizePhone(p) === theirs));
 }
 
 /** The end of a visit that takes this many minutes. */

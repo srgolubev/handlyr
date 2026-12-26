@@ -49,13 +49,14 @@ const TEXT = "Hi Alex, you're confirmed for Tuesday, December 29 at 10 AM. See y
 
 const form: BookingForm = {
   name: 'Alex Sample', phone: '2125550142', street: '5 Example St', apt: '2', city: 'Testville', state: 'NY', zip: '11201',
-  start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Install "two" shelves', notes: 'Agreed on $85', requestId: 'request-1', message: TEXT,
+  start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Install "two" shelves', notes: 'Agreed on $85', requestId: 'request-1', clientId: '', message: TEXT,
 };
 const newClient: BookingForm = { ...form, requestId: '' };
 
 interface Row { id: string; createdAt: string }
-interface Client extends Row { name: string; phones: { number: string; normalizedPhoneNumber: string | null }[] }
-interface Property extends Row { clientId: string; address: { street1: string; street2: string | null; postalCode: string } }
+interface Phone { id?: string; number: string; normalizedPhoneNumber: string | null; primary?: boolean }
+interface Client extends Row { name: string; phones: Phone[] }
+interface Property extends Row { clientId: string; address: { street1: string; street2: string | null; city?: string; province?: string; postalCode: string } }
 interface Job extends Row { clientId: string; propertyId: string; title: string; requestId?: string }
 interface Visit extends Row { jobId: string; startAt: string | null; endAt: string | null }
 let clients: Client[];
@@ -88,13 +89,18 @@ const add = <T extends Row>(rows: T[], row: T) => { rows.push(row); return row; 
 const page = (nodes: object[]) => ({ nodes, pageInfo: { hasNextPage: false } });
 const clientNode = (clientId: string) => {
   const client = clients.find((c) => c.id === clientId);
+  client?.phones.forEach((p, i) => { p.id ??= `phone-${i + 1}`; });
   return client ? { ...client, clientProperties: page(properties.filter((p) => p.clientId === clientId)) } : null;
 };
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- the inputs are what the code under test sends */
 const mutations: Record<string, (v: any) => object> = {
   clientEdit: ({ id: clientId, input }) => {
-    clients.find((c) => c.id === clientId)!.phones.push(...input.phonesToAdd.map((p: { number: string }) => ({ number: p.number, normalizedPhoneNumber: `+1${p.number}` })));
+    const client = clients.find((c) => c.id === clientId)!;
+    const written = ({ number, ...rest }: any) => ({ ...rest, ...(number && { number, normalizedPhoneNumber: `+1${number}` }) });
+    for (const change of input.phonesToEdit ?? []) Object.assign(client.phones.find((p) => p.id === change.id) ?? assert.fail('no such phone'), written(change));
+    client.phones = client.phones.filter((p) => !input.phonesToDelete?.includes(p.id));
+    client.phones.push(...(input.phonesToAdd ?? []).map(written));
     return { client: { id: clientId } };
   },
   clientCreate: ({ input }) => ({
@@ -199,7 +205,7 @@ test('one press: phone, address, job, visit, then the status and the message', a
   const { lead, problem } = await book('1', form);
   assert.equal(problem, undefined);
   assert.deepEqual(calls, ['clientEdit', 'propertyCreate', 'jobCreate', 'visitCreate', 'status', 'message']);
-  assert.deepEqual(inputs.clientEdit, { id: 'client-1', input: { phonesToAdd: [{ number: '2125550142', primary: false }] } });
+  assert.deepEqual(inputs.clientEdit, { id: 'client-1', input: { phonesToEdit: [{ id: 'phone-1', number: '2125550142', primary: true }] } });
   assert.deepEqual(inputs.propertyCreate, {
     clientId: 'client-1',
     input: { properties: [{ address: { street1: '5 Example St', street2: '2', city: 'Testville', province: 'NY', postalCode: '11201', country: 'US' } }] },
@@ -495,7 +501,8 @@ test('a phone that may have been added already is not added again at once', asyn
   assert.equal((await again()).problem, NOT_YET);
   later(3);
   assert.equal((await again()).problem, undefined);
-  assert.equal(clients[0].phones.length, 2);
+  assert.equal(count('clientEdit'), 1);
+  assert.deepEqual(clients[0].phones.map((p) => p.number), ['2125550142']);
 });
 
 test('a request that already has a job in Jobber gets no second one', async () => {
@@ -953,4 +960,133 @@ test('the route returns a warning, then books when it was seen', async () => {
   assert.equal(second.lead.booking.visitId, 'visit-1');
   assert.equal((await press({ form })).lead.booking.visitId, 'visit-1');
   assert.equal(visits.length, 1);
+});
+
+const phone = (number: string, phoneId: string): Phone => ({ id: phoneId, number, normalizedPhoneNumber: `+1${number}` });
+const [THUMBTACK, OWN, THIRD] = [phone('2125550101', 'relay'), phone('2125550142', 'own'), phone('2125550177', 'third')];
+
+test("the customer's number takes the place of the one from Thumbtack", async () => {
+  const cases: [Phone[], object | undefined, string[]][] = [
+    [[THIRD, THUMBTACK], { phonesToEdit: [{ id: 'relay', number: OWN.number, primary: true }] }, [THIRD.number, OWN.number]],
+    [[THIRD], { phonesToAdd: [{ number: OWN.number, primary: true }] }, [THIRD.number, OWN.number]],
+    [[THUMBTACK, OWN, THIRD], { phonesToEdit: [{ id: 'own', primary: true }], phonesToDelete: ['relay'] }, [OWN.number, THIRD.number]],
+    [[OWN, THIRD], undefined, [OWN.number, THIRD.number]],
+  ];
+  for (const choice of [{ requestId: 'request-1' }, { requestId: '', clientId: 'client-1' }]) {
+    for (const [before, input, after] of cases) {
+      [jobs, visits, inputs] = [[], [], {}];
+      clients[0].phones = before.map((p) => ({ ...p }));
+      saveLead({ booking: undefined, status: 'open', messages: [] });
+      assert.equal((await book('1', { ...form, ...choice })).problem, undefined);
+      assert.deepEqual(inputs.clientEdit?.input, input);
+      assert.deepEqual(clients[0].phones.map((p) => p.number), after);
+    }
+  }
+});
+
+test("without a number from Thumbtack the customer's is only added, and the one from Thumbtack is never written", async () => {
+  clients[0].phones = [{ ...THIRD }];
+  await book('1', { ...form, phone: THUMBTACK.number });
+  assert.equal(count('clientEdit'), 0);
+  jobs = [];
+  saveLead({ phone: '', booking: undefined, status: 'open', messages: [] });
+  clients[0].phones = [{ ...THUMBTACK }];
+  await book('1', form);
+  assert.deepEqual(inputs.clientEdit, { id: 'client-1', input: { phonesToAdd: [{ number: OWN.number, primary: true }] } });
+});
+
+test('a phone edit that was carried out without an answer is not repeated', async () => {
+  for (const phones of [[THUMBTACK], [THUMBTACK, OWN], [THIRD]]) {
+    [jobs, visits] = [[], []];
+    clients[0].phones = phones.map((p) => ({ ...p }));
+    saveLead({ booking: undefined, status: 'open', messages: [] });
+    trouble = { clientEdit: 'lost' };
+    assert.equal((await book('1', form)).problem, ASK);
+    assert.equal(bookingNow().pending, 'client');
+    const after = clients[0].phones.map((p) => p.number);
+    trouble = {};
+    assert.equal((await again()).problem, undefined);
+    assert.equal(count('clientEdit'), 0);
+    assert.deepEqual(clients[0].phones.map((p) => p.number), after);
+  }
+});
+
+const chosen: BookingForm = { ...form, requestId: '', clientId: 'client-1' };
+
+test('a client chosen without a request gets the job, with no request in it', async () => {
+  properties = [{ id: 'home', createdAt: '', clientId: 'client-1', address: { street1: '5 Example Street', street2: '2', postalCode: '11201' } }];
+  assert.equal((await book('1', chosen)).problem, undefined);
+  assert.deepEqual(calls, ['clientEdit', 'jobCreate', 'visitCreate', 'status', 'message']);
+  assert.ok(!('requestId' in inputs.jobCreate.input));
+  assert.deepEqual([jobs[0].clientId, jobs[0].propertyId, clients.length], ['client-1', 'home', 1]);
+  assert.equal(bookingNow().form?.clientId, 'client-1');
+});
+
+test('a chosen client that is gone or cannot be read stops everything', async () => {
+  assert.equal((await book('1', { ...chosen, clientId: 'gone' })).problem, 'Этого клиента уже нет в Jobber. Выберите другого.');
+  trouble = { BookingClient: 'down' };
+  assert.match((await book('1', chosen)).problem!, /ничего нового не создано/);
+  assert.deepEqual([calls, readLead().booking], [[], undefined]);
+});
+
+test('what was made for one client is of no use for another', async () => {
+  clients.push({ id: 'client-2', createdAt: '', name: 'Alex Sample', phones: [{ ...THIRD }] });
+  trouble = { jobCreate: 'refuse' };
+  await book('1', chosen);
+  assert.equal(bookingNow().clientId, 'client-1');
+  trouble = {};
+  assert.equal((await again({ clientId: 'client-2' })).problem, undefined);
+  assert.deepEqual(calls, ['clientEdit', 'propertyCreate', 'jobCreate', 'visitCreate', 'status', 'message']);
+  assert.equal(jobs[0].clientId, 'client-2');
+});
+
+test('from a chosen client to a new one, and from a new one to a chosen, nothing is mixed up', async () => {
+  trouble = { jobCreate: 'refuse' };
+  await book('1', chosen);
+  await again({ clientId: '', phone: '2125550143' }); // the name and phone aren't fixed: that client wasn't made here
+  assert.equal(calls[0], 'clientCreate');
+  assert.equal(bookingNow().clientId, 'client-2');
+  trouble = {};
+  assert.equal((await again({ clientId: 'client-1', phone: '' })).problem, undefined);
+  assert.equal(jobs[0].clientId, 'client-1');
+  assert.equal(clients.length, 2);
+});
+
+test('once a job may exist, its chosen client is fixed', async () => {
+  trouble = { jobCreate: 'lost' };
+  await book('1', chosen);
+  trouble = {};
+  assert.match((await again({ clientId: 'client-2' })).problem!, /Откройте форму ещё раз/);
+  assert.equal((await again()).problem, undefined);
+  assert.equal(jobs.length, 1);
+});
+
+test('a booking interrupted before clients could be chosen goes on', async () => {
+  for (const step of STEPS) {
+    [clients, properties, jobs, visits] = [clients.slice(0, 1), [], [], []];
+    saveLead({ booking: undefined, status: 'open', messages: [] });
+    trouble = { [step]: 'lost' };
+    await book('1', newClient);
+    trouble = {};
+    const { clientId, ...old } = bookingNow().form!;
+    assert.equal(clientId, '');
+    saveLead({ booking: { ...bookingNow(), form: old as BookingForm } });
+    assert.equal((await again({ clientId: '' })).problem, undefined, step);
+    assert.deepEqual(Object.values(rowsOf()).map((rows) => rows.length), [1, 1, 1, 1], step);
+  }
+});
+
+test('an untidy address in the card is the same address', async () => {
+  const untidy = [
+    { street1: '5 Example St', street2: 'Brooklyn', city: 'Brooklyn', province: 'New York', postalCode: '11201' },
+    { street1: '5 Example Street Apt 2', street2: 'Brooklyn', city: 'Brooklyn', province: 'New York', postalCode: '11201' },
+  ];
+  for (const [i, apt] of ['', '2'].entries()) {
+    [jobs, visits, calls] = [[], [], []];
+    properties = untidy.map((address, n) => ({ id: `untidy-${n}`, createdAt: '', clientId: 'client-1', address }));
+    saveLead({ booking: undefined, status: 'open', messages: [] });
+    await book('1', { ...form, city: 'Brooklyn', apt });
+    assert.equal(count('propertyCreate'), 0);
+    assert.equal(jobs[0].propertyId, `untidy-${i}`);
+  }
 });

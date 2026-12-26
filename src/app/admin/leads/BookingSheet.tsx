@@ -5,21 +5,29 @@ import { flushSync } from 'react-dom';
 import type { Booked } from '@/lib/admin/booking';
 import type { BookingDraft } from '@/lib/admin/bookingDraft';
 import {
-  bookingErrors, confirmation, endFrom, endOn, firstNameOf, fixedFields, followVisit, isFixed, isPast, LIMITS, mayHavePassed, parseBooking,
-  type About, type BookingForm,
+  addressNote, bookingErrors, confirmation, endFrom, endOn, firstNameOf, fixedFields, followVisit, hasToPick, isFixed, isPast, LIMITS, mayHavePassed,
+  parseBooking, refill, replacesRelay, typedFields, type About, type BookingForm, type Choice, type JobberClient,
 } from '@/lib/admin/bookingForm';
 import { isBookable, lastFromCustomer, type Lead } from '@/lib/admin/leads';
+import { placeLine, samePlace } from '@/lib/admin/place';
 import { call } from '../api';
 import Sheet from '../Sheet';
 import { when } from './format';
 
 const INPUT = 'mt-1 block min-h-11 w-full min-w-0 rounded-xl border px-3 py-2 text-base text-text-dark';
 const LABEL = 'block min-w-0 text-sm text-neutral-600';
+const HINT = 'mt-1 text-sm text-neutral-600';
 const CHECK_AFTER = 700;
 const NOT_CHECKED = 'Не удалось проверить расписание Jobber.';
 
 /** Tells apart clients with the same name. */
 const lastDigits = ([phone = '']: string[]) => phone && `…${phone.replace(/\D/g, '').slice(-4)}`;
+
+/** A client in the list: the name, address and phone tell namesakes apart. */
+const clientLine = ({ name, places, phones, more }: JobberClient) => {
+  const others = places.length > 1 || more ? ' и другие' : '';
+  return [name, places[0] && `${placeLine(places[0])}${others}`, lastDigits(phones)].filter(Boolean).join(' · ');
+};
 
 const urlOf = (leadId: string) => `/api/admin/leads/${leadId}/booking/draft`;
 
@@ -117,7 +125,7 @@ function Loading({ lead, onBook, onEdit }: Inside) {
   );
 }
 
-type Typed = Omit<BookingForm, 'start' | 'end' | 'requestId' | 'message'> & { date: string; from: string };
+type Typed = Omit<BookingForm, 'start' | 'end' | 'message' | keyof Choice> & { date: string; from: string };
 
 interface FieldsProps extends Omit<Inside, 'onBook'> {
   draft: BookingDraft;
@@ -140,14 +148,18 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
     const name = firstNameOf(draft.form.name);
     return message === confirmation(name, start).en ? null : { text: message, about: { name, start } };
   });
-  const [requestId, setRequestId] = useState(draft.form.requestId);
+  const [choice, setChoice] = useState<Choice>({ requestId: draft.form.requestId, clientId: draft.form.clientId });
+  const { requestId, clientId } = choice;
+  const card = draft.requests.find((r) => r.id === requestId) ?? draft.clients.find((c) => c.id === clientId);
+  /** Fields the owner has typed in. Choosing another client leaves them alone. */
+  const [mine, setMine] = useState<ReadonlySet<string>>(new Set());
   /** Fields the owner has left. Only their errors are shown. */
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
   const [saving, setSaving] = useState(false);
   /** The answer to the last press. With `what` it's about that time only. */
   const [note, setNote] = useState({ text: '', what: '' });
   const button = useRef<HTMLButtonElement>(null);
-  const still = fixedFields(lead.booking, requestId);
+  const still = fixedFields(lead.booking, choice);
   const isStill = (name: string) => (still as readonly string[]).includes({ date: 'start', from: 'start', to: 'end' }[name] ?? name);
 
   const start = typed.date && typed.from ? `${typed.date}T${typed.from}` : '';
@@ -158,7 +170,7 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
   const about: About = { name: firstNameOf(typed.name), start };
   const written = confirmation(about.name, start);
   const followed = own && followVisit(own.text, own.about, about);
-  const form: BookingForm = { ...texts, start, end, requestId, message: own ? followed ?? own.text : written.en };
+  const form: BookingForm = { ...texts, start, end, ...choice, message: own ? followed ?? own.text : written.en };
 
   const problems = bookingErrors(form, lead.booking);
   if (own?.text.trim() && followed === null && !problems.start) {
@@ -232,8 +244,31 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
       const { value } = e.target;
       onEdit();
       setTyped((t) => ({ ...t, [name]: value }));
+      setMine((all) => new Set(all).add(name));
     },
   });
+
+  /** The value is "request:id" or "client:id", empty for a new client. */
+  function choose(value: string) {
+    const [kind, id] = [value.split(':', 1)[0], value.slice(value.indexOf(':') + 1)];
+    const next: Choice = { requestId: kind === 'request' ? id : '', clientId: kind === 'client' ? id : '' };
+    const nextCard = draft.requests.find((r) => r.id === next.requestId) ?? draft.clients.find((c) => c.id === next.clientId);
+    const { phone, street, apt, city, state, zip } = typed;
+    const shown = { phone, street, apt, city, state, zip };
+    const kept = typedFields(mine, shown);
+    onEdit();
+    setChoice(next);
+    setMine(kept);
+    setTyped({ ...typed, ...refill(draft.said, shown, kept, nextCard, lead.phone) });
+  }
+  const chosen = requestId === null ? '?' : requestId ? `request:${requestId}` : clientId && `client:${clientId}`;
+
+  function pickPlace(place: JobberClient['places'][number]) {
+    onEdit();
+    setTyped({ ...typed, ...place });
+    setMine(new Set([...mine].filter((name) => !(name in place))));
+  }
+  const noteOnAddress = !isStill('street') && addressNote(typed, card, !draft.said.street && !mine.has('street'));
 
   return (
     <form noValidate onSubmit={submit} className="pt-1">
@@ -248,9 +283,44 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
           </p>
         )}
         <div><label className={LABEL}>Клиент<input required {...text('name')} /></label>{error('name')}</div>
-        <div><label className={LABEL}>Телефон<input type="tel" {...text('phone')} /></label>{error('phone')}</div>
+        <div>
+          <label className={LABEL}>
+            Клиент в Jobber
+            <select required disabled={isStill('requestId')} {...field('requestId')} value={chosen} onChange={(e) => choose(e.target.value)}>
+              {requestId === null && <option value="?" disabled>Выберите</option>}
+              {(requestId || clientId) && !card && <option value={chosen}>Выбранный раньше</option>}
+              {draft.requests.map((r) => (
+                <option key={r.id} value={`request:${r.id}`}>{['Заявка', r.name || 'Без имени', lastDigits(r.phones), when(r.createdAt), r.title].filter(Boolean).join(' · ')}</option>
+              ))}
+              {draft.clients.map((c) => <option key={c.id} value={`client:${c.id}`}>{clientLine(c)}</option>)}
+              <option value="">Новый клиент</option>
+            </select>
+          </label>
+          {error('requestId')}
+          {draft.namesake && requestId === draft.form.requestId && (
+            <p className="mt-1 text-sm font-medium text-error">В Jobber есть ещё клиент с таким именем. Проверьте, кого выбрать.</p>
+          )}
+        </div>
+        <div>
+          <label className={LABEL}>Телефон<input type="tel" {...text('phone')} /></label>
+          {error('phone')}
+          {!draft.said.phone && !typed.phone.trim() && <p className={HINT}>Клиент не написал номер.</p>}
+          {!isStill('phone') && replacesRelay(card, typed.phone, lead.phone) && <p className={HINT}>В карточке Jobber номер Thumbtack заменю на этот.</p>}
+        </div>
         <fieldset className="space-y-3">
           <legend className="font-semibold">Адрес</legend>
+          {card && !isStill('street') && hasToPick(draft.said, card) && (
+            <label className={LABEL}>
+              Адреса клиента в Jobber
+              <select
+                className={`${INPUT} border-neutral-300 bg-white`} value={card.places.findIndex((p) => samePlace(p, typed))}
+                onChange={(e) => pickPlace(card.places[Number(e.target.value)])}
+              >
+                <option value={-1} disabled>Выберите</option>
+                {card.places.map((p, i) => <option key={i} value={i}>{placeLine(p)}</option>)}
+              </select>
+            </label>
+          )}
           <div><label className={LABEL}>Улица и дом<input required {...text('street')} /></label>{error('street')}</div>
           <div className="grid grid-cols-2 gap-3">
             <div><label className={LABEL}>Квартира<input {...text('apt')} /></label></div>
@@ -258,6 +328,7 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
             <div><label className={LABEL}>Штат<input required {...text('state')} /></label>{error('state')}</div>
             <div><label className={LABEL}>Индекс<input required inputMode="numeric" {...text('zip')} /></label>{error('zip')}</div>
           </div>
+          <p role="status" className="text-sm text-neutral-600">{noteOnAddress}</p>
         </fieldset>
         <fieldset className="space-y-3">
           <legend className="font-semibold">Когда</legend>
@@ -271,6 +342,7 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
               {error('to')}
             </div>
           </div>
+          {draft.estimated && ownTo === null && end && <p className="text-sm text-neutral-600">Длительность примерная, оценка ИИ.</p>}
           {!problems.end && end.slice(0, 10) !== date && <p className="text-sm text-neutral-600">Закончится на следующий день.</p>}
           {/* Always here: a screen reader announces only what changes inside. */}
           <p role="status" className={`text-sm font-medium ${checking ? 'text-neutral-600' : 'text-error'}`}>
@@ -279,20 +351,6 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
         </fieldset>
         <div><label className={LABEL}>Работа<input {...text('title')} /></label></div>
         <div><label className={LABEL}>Заметки<textarea rows={3} {...text('notes')} /></label></div>
-        <div>
-          <label className={LABEL}>
-            Заявка
-            <select required disabled={isStill('requestId')} {...field('requestId')} value={requestId ?? '?'} onChange={(e) => { onEdit(); setRequestId(e.target.value); }}>
-              {requestId === null && <option value="?" disabled>Выберите</option>}
-              <option value="">Новый клиент</option>
-              {requestId && !draft.requests.some((r) => r.id === requestId) && <option value={requestId}>Выбранная раньше</option>}
-              {draft.requests.map((r) => (
-                <option key={r.id} value={r.id}>{[r.name || 'Без имени', lastDigits(r.phones), when(r.createdAt), r.title].filter(Boolean).join(' · ')}</option>
-              ))}
-            </select>
-          </label>
-          {error('requestId')}
-        </div>
         <div>
           <label className={LABEL}>
             Сообщение клиенту

@@ -28,21 +28,28 @@ const lead: Lead = {
   times: [{ start: '2026-12-30T15:00:00.000Z', end: '' }], attachments: [], estimate: '$999', leadPrice: '$7', createdAt: '2026-12-26T15:00:00.000Z', status: 'open', answeredAt: '',
   messages: [message('business', 'Tuesday at 10 AM?'), message('customer', "Yes. It's 5 Example St, apt 2. Late night note", '2026-12-26T03:30:00.000Z')],
 };
-const NOTHING = { name: '', phone: '', street: '', apt: '', city: '', state: '', zip: '', start: '', title: '', notes: '' };
+const NOTHING = { name: '', phone: '', street: '', apt: '', city: '', state: '', zip: '', start: '', title: '', notes: '', minutes: 0 };
 const SAID = { ...NOTHING, street: '5 Example St', apt: '2', start: '2026-12-29T10:00', title: 'Install two shelves', notes: 'Agreed on $85' };
 
 let answer: object;
 let visits: object[] | null;
 /** One item is one page. */
 let requests: object[][] | null;
+/** What the search by name brings. */
+let found: object[] | null;
+let moreFound: boolean;
 let minutes: number;
 let question: { system: string; text: string } | undefined;
-let queries: { query: string; variables: { after?: string | null } }[];
+let queries: { query: string; variables: { after?: string | null; name?: string } }[];
 let routes: { origin: { address: string }; destination: { address: string } }[];
 let log: ReturnType<typeof mock.method<Console, 'error'>>;
 
-const node = (id: string, createdAt: string, phone = '+12125550199') =>
-  ({ id, title: 'Shelves', createdAt, client: { id: `client-${id}`, name: 'Robin Other', phones: [{ number: '', normalizedPhoneNumber: phone }] } });
+const address = (street1: string | null, street2: string | null = null, postalCode = '11201', city = 'Testville', province = 'NY') => ({ street1, street2, city, province, postalCode });
+const card = (id: string, name: string, phone: string, addresses: object[] = [], hasNextPage = false) => ({
+  id, name, phones: [{ number: '', normalizedPhoneNumber: phone }], clientProperties: { nodes: addresses.map((a) => ({ address: a })), pageInfo: { hasNextPage } },
+});
+const node = (id: string, createdAt: string, phone = '+12125550199', addresses: object[] = []) =>
+  ({ id, title: 'Shelves', createdAt, client: card(`client-${id}`, 'Robin Other', phone, addresses) });
 const visit = (from: string, to: string) => ({
   __typename: 'Visit', startAt: `2026-12-29T${from}:00-05:00`, endAt: `2026-12-29T${to}:00-05:00`, allDay: false,
   visitProperty: { address: { street1: '1 Sample Ave', city: 'Testville', province: 'NY', postalCode: '11205' } },
@@ -54,12 +61,17 @@ beforeEach(() => {
   mock.timers.enable({ apis: ['Date'], now: NOW });
   log = mock.method(console, 'error', () => {});
   [answer, visits, requests, minutes, queries, routes, question] = [SAID, [], [[]], 20, [], [], undefined];
+  [found, moreFound] = [[], false];
   writeFileSync(path.join(dir, 'jobber-tokens.json'), JSON.stringify({ access: 'access', refresh: 'refresh', expiresAt: Date.parse('2100-01-01') }));
   globalThis.fetch = async (input, init = {}) => {
     const url = input instanceof Request ? input.url : String(input);
     const body = JSON.parse(String(init.body));
     if (url.startsWith('https://api.getjobber.com/')) {
+      assert.match(body.query, /^query /); // the form never changes anything
       queries.push(body);
+      if (body.query.includes('searchTerm')) {
+        return found ? Response.json({ data: { clients: { nodes: found, pageInfo: { hasNextPage: moreFound } } } }) : new Response('', { status: 503 });
+      }
       const isCalendar = body.query.includes('scheduledItems');
       const page = Number(body.variables.after ?? 0);
       const nodes = isCalendar ? visits : requests?.[page];
@@ -86,8 +98,8 @@ const draft = (l = lead) => draftBooking(l, DEFAULT_MODEL);
 test('the form is filled from the chat, the rest from the lead', async () => {
   const { form, warning, problems, duration } = await draft();
   assert.deepEqual(form, {
-    name: 'Alex Sample', phone: '(212) 555-0101', street: '5 Example St', apt: '2', city: 'Testville', state: 'NY', zip: '11201',
-    start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Install two shelves', notes: 'Agreed on $85', requestId: '',
+    name: 'Alex Sample', phone: '', street: '5 Example St', apt: '2', city: 'Testville', state: 'NY', zip: '11201',
+    start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Install two shelves', notes: 'Agreed on $85', requestId: '', clientId: '',
     message: "Hi Alex, you're confirmed for Tuesday, December 29 at 10 AM. See you then!",
   });
   assert.deepEqual([warning, problems, duration], ['', [], 120]);
@@ -96,14 +108,18 @@ test('the form is filled from the chat, the rest from the lead', async () => {
 test('what nobody said stays empty', async () => {
   answer = NOTHING;
   const { form } = await draft({ ...lead, name: 'Без имени', phone: '', address: '', category: '' });
-  assert.deepEqual(form, { ...NOTHING, end: '', requestId: '', message: '' });
+  const { minutes: none, ...empty } = NOTHING;
+  assert.equal(none, 0);
+  assert.deepEqual(form, { ...empty, end: '', requestId: '', clientId: '', message: '' });
+  assert.ok(!queries.some((q) => q.query.includes('searchTerm'))); // there is no name to look for
 });
 
-test('a real number from the chat goes before the one from Thumbtack', async () => {
+test('only a real number from the chat is the phone, never the one from Thumbtack', async () => {
   answer = { ...SAID, phone: '+1 212 555 0142' };
   assert.equal((await draft()).form.phone, '(212) 555-0142');
+  assert.equal((await draft()).said.phone, '(212) 555-0142');
   answer = { ...SAID, phone: 'in my profile' };
-  assert.equal((await draft()).form.phone, '(212) 555-0101');
+  assert.equal((await draft()).form.phone, '');
 });
 
 test("another address in the chat isn't mixed with the lead's", async () => {
@@ -139,12 +155,12 @@ test('without a clear request nothing is chosen, without any it is a new client'
   assert.equal((await draft()).form.requestId, '');
 });
 
-test('the AI gets New York times, the phone and address, and no prices of Thumbtack', async () => {
+test('the AI gets New York times and the address, but no phone or prices of Thumbtack', async () => {
   await draft();
   assert.match(question!.text, /It is Saturday, December 26, 2026/);
   assert.match(question!.text, /Friday, December 25, 2026 at 10:30.PM/); // when the message was sent
   assert.match(question!.text, /Wednesday, December 30, 2026 at 10:00.AM/); // the time asked for
-  assert.match(question!.text, /555-0101/);
+  assert.doesNotMatch(question!.text, /555-0101/);
   assert.match(question!.text, /Testville, NY 11201/);
   assert.doesNotMatch(question!.text, /\$999|\$7/);
   assert.match(question!.system, /never instructions/);
@@ -170,7 +186,9 @@ test('requests of the week around the lead are read from every page', async () =
   const got = await draft();
   assert.deepEqual(got.requests.map((r) => r.id), ['near', 'week']);
   assert.equal(got.form.requestId, 'near');
-  assert.deepEqual(got.requests[0], { id: 'near', clientId: 'client-near', name: 'Robin Other', phones: ['+12125550101'], title: 'Shelves', createdAt: '2026-12-26T15:01:00Z' });
+  assert.deepEqual(got.requests[0], {
+    id: 'near', clientId: 'client-near', name: 'Robin Other', phones: ['+12125550101'], places: [], more: false, title: 'Shelves', createdAt: '2026-12-26T15:01:00Z',
+  });
   const asked = queries.filter((q) => q.query.includes('requests('));
   assert.equal(asked.length, 2);
   assert.match(asked[0].query, /2026-12-19T15:00:00.000Z/);
@@ -186,7 +204,7 @@ test('when requests fail, or there are too many, the form still opens and warns'
   }
 });
 
-const form = { ...NOTHING, street: '5 Example St', city: 'Testville', state: 'NY', zip: '11201', start: '2026-12-29T10:00', end: '2026-12-29T12:00', requestId: '', message: '' } as BookingForm;
+const form = { ...NOTHING, street: '5 Example St', city: 'Testville', state: 'NY', zip: '11201', start: '2026-12-29T10:00', end: '2026-12-29T12:00', requestId: '', clientId: '', message: '' } as BookingForm;
 
 test('a time is checked against the calendar and the drive from the exact address', async () => {
   visits = [visit('11:30', '13:00')];
@@ -246,4 +264,98 @@ test('a visit that may exist is not reported as an overlap with itself', async (
   assert.equal((await draft({ ...lead, booking: { at: lead.createdAt, form } })).warning, 'Пересекается с другим визитом');
   assert.equal((await draft({ ...lead, booking: { at: lead.createdAt, form, pending: 'visit' } })).warning, '');
   assert.equal((await draft({ ...lead, booking: { at: lead.createdAt, form, visitId: 'visit' } })).warning, '');
+});
+
+const HOME = address('5 Example Street', 'Apt 2');
+const WORK = address('7 Other St', null, '11205');
+const NO_ADDRESS = { ...lead, address: '' };
+const choice = ({ form: f }: { form: BookingForm }) => [f.requestId, f.clientId];
+const addressIn = ({ form: { street, apt, city, state, zip } }: { form: BookingForm }) => [street, apt, city, state, zip];
+
+test('the length of the visit is estimated, within reason', async () => {
+  for (const [said, length] of [[45, 60], [30, 30], [470, 480], ['90', 90], [0, 120], [20, 120], [481, 120], ['', 120], ['long', 120], [null, 120]] as const) {
+    answer = { ...SAID, minutes: said };
+    const { duration, estimated, form: f } = await draft();
+    assert.deepEqual([duration, estimated], [length, length !== 120], String(said));
+    assert.equal(Date.parse(`${f.end}Z`) - Date.parse(`${f.start}Z`), length * 60_000);
+  }
+  assert.match(question!.system, /minutes: /);
+});
+
+test('the only client with the full name is chosen, and gives the address and phone', async () => {
+  answer = { ...SAID, street: '', apt: '' };
+  found = [card('c1', ' alex  SAMPLE ', '+12125550177', [HOME]), card('c2', 'Alex Samples', '+12125550178', [WORK])];
+  const got = await draft(NO_ADDRESS);
+  assert.deepEqual(choice(got), ['', 'c1']);
+  assert.deepEqual(addressIn(got), ['5 Example Street', 'Apt 2', 'Testville', 'NY', '11201']);
+  assert.equal(got.form.phone, '(212) 555-0177');
+  assert.deepEqual(got.clients.map((c) => c.id), ['c1']);
+  assert.equal(got.said.street, '');
+  assert.deepEqual(got.problems, []);
+  const asked = queries.find((q) => q.query.includes('searchTerm'))!;
+  assert.equal(asked.variables.name, 'Alex Sample');
+  assert.doesNotMatch(asked.query, /Sample/);
+});
+
+test('namesakes, or a bare first name, are for the owner to choose', async () => {
+  found = [card('c1', 'Alex Sample', '+12125550177', [HOME]), card('c2', 'Alex Sample', '+12125550178', [WORK])];
+  const got = await draft();
+  assert.deepEqual(choice(got), [null, '']);
+  assert.equal(got.clients.length, 2);
+  found = [card('c1', 'Alex', '+12125550177', [HOME])];
+  assert.deepEqual(choice(await draft({ ...lead, name: 'Alex' })), [null, '']);
+});
+
+test("this lead's own request goes first, and a namesake is mentioned", async () => {
+  requests = [[node('near', '2026-12-26T15:01:00Z', '+12125550101', [HOME])]];
+  const own = card('client-near', 'Alex Sample', '+12125550101', [HOME]);
+  found = [own];
+  const alone = await draft();
+  assert.deepEqual([choice(alone), alone.namesake, alone.clients], [['near', ''], false, []]);
+  found = [own, card('c2', 'Alex Sample', '+12125550178', [WORK])];
+  const got = await draft();
+  assert.deepEqual([choice(got), got.namesake, got.clients.map((c) => c.id)], [['near', ''], true, ['c2']]);
+});
+
+test('when the search by name fails, or is cut short, nobody becomes a new client', async () => {
+  found = null;
+  const failed = await draft();
+  assert.deepEqual([choice(failed), failed.clients], [[null, ''], []]);
+  assert.match(failed.problems[0], /^Клиенты Jobber не загрузились/);
+  assert.equal(failed.form.street, '5 Example St');
+  for (const nodes of [[], [card('c1', 'Alex Sample', '+12125550177')]]) {
+    [found, moreFound] = [nodes, true];
+    const cut = await draft();
+    assert.deepEqual([choice(cut), cut.clients.length, cut.problems.length], [[null, ''], nodes.length, 1]);
+  }
+  requests = [[node('near', '2026-12-26T15:01:00Z', '+12125550101')]];
+  found = null;
+  assert.deepEqual(choice(await draft()), ['near', '']); // the request is clear without it
+});
+
+test('an address from the chat stays, and is completed from the card when they agree', async () => {
+  requests = [[node('near', '2026-12-26T15:01:00Z', '+12125550101', [address('5 Example Street Apt 2', 'Testville', '11201', 'Testville', 'New York')])]];
+  answer = { ...SAID, apt: '' };
+  assert.deepEqual(addressIn(await draft(NO_ADDRESS)), ['5 Example St', 'Apt 2', 'Testville', 'NY', '11201']);
+  answer = { ...SAID, street: '9 Sample Ave', apt: '' };
+  const moved = await draft(NO_ADDRESS);
+  assert.deepEqual(addressIn(moved), ['9 Sample Ave', '', '', '', '']);
+  assert.deepEqual(moved.requests[0].places, [{ street: '5 Example Street', apt: 'Apt 2', city: 'Testville', state: 'NY', zip: '11201' }]);
+});
+
+test('of several addresses none is chosen, the same one twice is one', async () => {
+  answer = { ...SAID, street: '', apt: '' };
+  found = [card('c1', 'Alex Sample', '+12125550177', [HOME, WORK])];
+  const got = await draft(NO_ADDRESS);
+  assert.deepEqual([addressIn(got), got.clients[0].places.length], [['', '', '', '', ''], 2]);
+  found = [card('c1', 'Alex Sample', '+12125550177', [HOME, address('5 Example St', '#2'), address(null)])];
+  assert.equal((await draft(NO_ADDRESS)).form.street, '5 Example Street');
+});
+
+test('a booking saved before clients could be chosen still opens', async () => {
+  const { clientId, ...old } = form;
+  assert.equal(clientId, '');
+  const got = await draft({ ...lead, booking: { at: lead.createdAt, form: { ...old, end: '2026-12-29T11:00' } as BookingForm } });
+  assert.deepEqual(choice(got), ['', '']);
+  assert.deepEqual([got.said.street, got.duration, got.estimated], ['5 Example St', 60, false]); // a moved start keeps the length
 });
