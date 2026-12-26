@@ -1,0 +1,106 @@
+import 'server-only';
+import { JobberError, jobber, jobberReady } from './jobberApi';
+import type { Lead } from './leads';
+import { readSchedule } from './scheduleStore';
+import { freeSlots, nyDate, nyTime, type Busy, type Slot } from './slots';
+import { drivesFor } from './travel';
+
+// The owner's Jobber calendar. Titles, clients and notes are never asked for.
+
+const BUDGET = 3000;
+const MAX_PAGES = 5;
+const DAY_MINUTES = 24 * 60;
+/** All-day notes about money. They don't take up time. */
+const REMINDERS = ['InvoiceReminder', 'QuoteReminder'];
+
+interface Item {
+  __typename: string;
+  startAt: string | null;
+  endAt: string | null;
+  property?: Property | null;
+  visitProperty?: Property | null;
+}
+interface Property {
+  address: { street1: string | null; city: string | null; province: string | null; postalCode: string | null } | null;
+}
+interface Page {
+  scheduledItems: { nodes: Item[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+}
+
+// The range is written into the query, so only the cursor needs a declared type.
+// Visit.property is non-null and the others aren't, so GraphQL wants another name for it.
+const query = (from: number, to: number) => `query ReadCalendar($after: String) {
+  scheduledItems(first: 100, after: $after, filter: {
+    occursWithin: { startAt: "${new Date(from).toISOString()}", endAt: "${new Date(to).toISOString()}" }, includeUnassigned: true
+  }) {
+    nodes {
+      __typename startAt endAt
+      ... on Visit { visitProperty: property { ...Place } }
+      ... on Assessment { property { ...Place } }
+      ... on Task { property { ...Place } }
+      ... on Event { property { ...Place } }
+    }
+    pageInfo { hasNextPage endCursor }
+  }
+}
+fragment Place on Property { address { street1 city province postalCode } }`;
+
+/** The address for Google. Empty when there is neither a street nor a ZIP code. */
+function addressOf(property: Property | null | undefined): string {
+  const a = property?.address;
+  if (!a?.street1 && !a?.postalCode) return '';
+  return [a.street1, a.city, [a.province, a.postalCode].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+}
+
+const midnight = (at: number) => nyTime(nyDate(at), 0) === at;
+
+function busyFrom(item: Item): Busy | null {
+  const start = Date.parse(item.startAt ?? '');
+  const stop = Date.parse(item.endAt ?? '');
+  if (REMINDERS.includes(item.__typename) || Number.isNaN(start) || Number.isNaN(stop)) return null;
+  const end = Math.max(start, stop);
+  const place = addressOf(item.visitProperty ?? item.property);
+  // Jobber's all-day items run from New York midnight to 23:59:59.
+  return midnight(start) && midnight(end + 1000) ? { start, end, place, allDay: true } : { start, end, place };
+}
+
+/** Everything in the calendar between two moments. Throws rather than return a part of it. */
+export async function readBusy(from: number, to: number): Promise<Busy[]> {
+  const deadline = Date.now() + BUDGET;
+  const busy: Busy[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const { scheduledItems }: Page = await jobber<Page>(query(from, to), { after }, Math.max(0, deadline - Date.now()));
+    busy.push(...scheduledItems.nodes.map(busyFrom).filter((b) => b !== null));
+    if (!scheduledItems.pageInfo.hasNextPage) return busy;
+    after = scheduledItems.pageInfo.endCursor;
+  }
+  throw new JobberError('В календаре Jobber слишком много записей');
+}
+
+/** Where the customer is: `place` for driving, `zip` for the working hours. */
+export function placeOf(lead: Lead): { place: string; zip: string } {
+  const zip = /\b(\d{5})(-\d{4})?$/.exec(lead.address)?.[1] ?? '';
+  // Thumbtack's parts joined: street, apartment, city, "state ZIP". Any of them may be missing.
+  const beforeState = lead.address.split(', ').filter((part) => !/^([A-Z]{2}|([A-Z]{2} )?\d{5}(-\d{4})?)?$/.test(part));
+  const street = beforeState.length > 1 || /\d/.test(beforeState[0] ?? '');
+  return { place: street ? lead.address : zip, zip };
+}
+
+/** Start times that are free for this customer. Null when the calendar isn't known. Never throws. */
+export async function freeTimes(lead: Lead): Promise<Slot[] | null> {
+  try {
+    if (!(await jobberReady())) return null;
+    const schedule = await readSchedule();
+    const now = Date.now();
+    const today = nyDate(now);
+    const busy = await readBusy(nyTime(today, 0), nyTime(today, (schedule.horizonDays + 1) * DAY_MINUTES));
+    const { place, zip } = placeOf(lead);
+    // Drives are looked up by these very objects, so freeSlots gets the same ones.
+    const drive = await drivesFor(busy, place, schedule.unknownTravel, now);
+    return freeSlots(busy, schedule, zip, now, drive);
+  } catch {
+    console.error('Jobber calendar: not read');
+    return null;
+  }
+}
