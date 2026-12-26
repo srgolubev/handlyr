@@ -1,200 +1,157 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 import type { Lead, Message } from './leads';
-import { bookedFlaw, customerWords, namesTime, offerFlaw, slotList } from './offer';
+import { customerWords, fillTimes, slotList, takenFlaw, timeFlaws, type Written } from './offer';
 import type { Slot } from './slots';
 
-const FLAW = 'ИИ назвал время, которого нет среди свободных, ответ не отправлен.';
+const TIME = 'ИИ назвал время, которого нет среди свободных, ответ не отправлен.';
+const BOOKED = 'ИИ написал, что визит назначен, ответ не отправлен.';
+const UNCLEAR = 'ИИ предложил время, хотя работа ещё не ясна, ответ не отправлен.';
 const at = (time: string) => Date.parse(`${time}-05:00`);
 const slot = (time: string): Slot => ({ start: at(time), end: at(time) + 2 * 3600_000 });
-/** Tuesday 10:00 and 13:00 are free. */
-const FREE = [slot('2026-12-29T10:00'), slot('2026-12-29T13:00')];
-const [TEN, ONE] = ['2026-12-29T10:00', '2026-12-29T13:00'];
+const [TEN, ONE, WED] = ['2026-12-29T10:00', '2026-12-29T13:00', '2026-12-30T13:00'];
+const FREE = [TEN, ONE, WED].map(slot); // Tuesday and Wednesday
 
-type Args = [reply: string, offers: string[], customer?: string, slots?: Slot[] | null];
-const check = ([reply, offers, customer = '', slots = FREE]: Args) => offerFlaw(reply, offers, slots, customer);
-const ok = (...args: Args) => assert.equal(check(args), '', args[0]);
-const bad = (...args: Args) => assert.equal(check(args), FLAW, args[0]);
+interface Options { offers?: string[]; russian?: string; customer?: string; slots?: Slot[] | null; auto?: Written['auto'] | null }
+/** An automatic reply unless `auto` is null. Its offers follow from {times} unless given. */
+function flaws(reply: string, { offers = reply.includes('{times}') ? [TEN] : [], russian, customer = '', slots = FREE, auto = { clear: true, finished: false } }: Options = {}) {
+  return timeFlaws({ reply, russian: russian ?? (reply.includes('{times}') ? '{times}' : ''), offers, auto: auto ?? undefined }, slots, customer);
+}
+const ok = (reply: string, options?: Options) => assert.deepEqual(flaws(reply, options), [], reply);
+const bad = (reply: string, options?: Options, flaw = TIME) => assert.equal(flaws(reply, options)[0], flaw, reply);
 
 const clock = (time: string) => { mock.timers.reset(); mock.timers.enable({ apis: ['Date'], now: at(time) }); };
 beforeEach(() => clock('2026-12-26T12:00')); // Saturday
 
 test('slots are listed by New York time', () => {
   assert.deepEqual(slotList([FREE[0], slot('2027-01-02T13:30')]), [
-    { id: '2026-12-29T10:00', label: 'Tuesday, December 29, 10:00 AM' },
+    { id: TEN, label: 'Tuesday, December 29, 10:00 AM' },
     { id: '2027-01-02T13:30', label: 'Saturday, January 2, 1:30 PM' },
   ]);
   assert.deepEqual(slotList([]), []);
 });
 
-test('only free times or the customer\'s own may be named', () => {
-  ok('I can come Tuesday at 10 AM or 1 PM.', ['2026-12-29T10:00', '2026-12-29T13:00']);
-  bad('I can come Tuesday at 11 AM.', []);
-  bad('I can come Wednesday at 10 AM.', ['2026-12-29T10:00']);        // wrong day for the offer
-  bad('I can come Tuesday between 4 and 5 PM.', []);                  // both ends of a range
-  bad('How about Tuesday at noon?', []);
-  bad('Tuesday at 10 AM works.', ['2026-12-30T10:00']);               // id not on the list
-  ok('Got it, 5:30 PM. Let me confirm my schedule first.', [], 'Can you do 5:30pm?');
-  bad('I can come Tuesday at 10 AM.', ['2026-12-29T10:00'], '', null); // no schedule, no offers
-  ok('My rate is $69 per hour with a 2-hour minimum ($138).', []);
+test('the code writes the offered times', () => {
+  const fill = (text: string, offers: string[]) => [fillTimes(text, offers, FREE, 'en'), fillTimes(text, offers, FREE, 'ru')];
+  assert.deepEqual(fill('{times}', [ONE, TEN, TEN]), ['Tuesday, December 29 at 10:00 AM or 1:00 PM', 'вторник, 29 декабря, 10:00 или 13:00']);
+  assert.deepEqual(fill('{times}?', [TEN, WED]), [
+    'Tuesday, December 29 at 10:00 AM or Wednesday, December 30 at 1:00 PM?', 'вторник, 29 декабря, 10:00 или среда, 30 декабря, 13:00?',
+  ]);
+  const three = [TEN, '2026-12-29T11:00', ONE];
+  assert.equal(fillTimes('{times}', three, three.map(slot), 'en'), 'Tuesday, December 29 at 10:00 AM, 11:00 AM or 1:00 PM');
+  assert.equal(fillTimes('No times', [], FREE, 'en'), 'No times');
 });
 
-test('a free time needs its id, and three offers are the most', () => {
-  bad('I can come Tuesday at 10 AM.', []);
+test('offers and {times} go together', () => {
+  ok('I can come {times}. Which works better?', { offers: [TEN, ONE] });
+  bad('I can come {times}.', { offers: ['2026-12-29T11:00'] });
+  bad('I can come {times}.', { offers: [] });
+  bad('Sounds good.', { offers: [TEN] });
+  bad('I can come {times}.', { russian: 'Могу приехать.' });
+  bad('I can come {times}, so {times}.');
+  bad('I can come {time}.', { offers: [] });
+  bad('I can come {times}.', { slots: null });
+  bad('I can come {times}.', { slots: [] });
   const four = ['10:00', '11:00', '12:00', '13:00'].map((t) => `2026-12-29T${t}`);
-  bad('I can come Tuesday at 10 AM, 11 AM, 12 PM or 1 PM.', four, '', four.map(slot));
-  ok('I can come Tuesday at 10 AM, 11 AM or noon.', four.slice(0, 3), '', four.map(slot));
+  bad('I can come {times}.', { offers: four, slots: four.map(slot) });
+  assert.equal(takenFlaw([TEN], FREE), '');
+  assert.equal(takenFlaw([TEN], [FREE[1]]), TIME);
+  assert.equal(takenFlaw([TEN], null), TIME);
 });
 
-test('clock times in any form are seen', () => {
-  for (const time of [
-    '11', '11:00', '11am', '11 a.m.', '11:30 AM', '10:30', '10.30', '1130 AM', 'eleven', 'ten thirty', '2 o’clock', 'noon', 'midday', '14:00',
-    '3 in the afternoon', '10-11 AM', '10 or 11', '10 AM or 2 for the visit', '10 AM – 2 PM', 'half past 10', 'quarter to 1', '10 or 3 for the visit', '3ish',
-  ]) bad(`I can come Tuesday at ${time}.`, [TEN]);
-  bad('Tuesday, how about 3?', [TEN]);
-  bad('Tuesday at 10 AM. Or 2 works too.', [TEN]);
-  for (const time of ['10', '10:00', '10am', '10 a.m.', '10 o\'clock', 'ten', '10 in the morning', '1000 AM']) ok(`I can come Tuesday at ${time}.`, [TEN]);
-  bad('I can come Tuesday at 1 AM.', [ONE]);
-  ok('I can come Tuesday between 10 and 1.', [TEN, ONE]);
-  ok('Tuesday at one works.', [ONE]);
+test('an automatic reply offers only for a clear job', () => {
+  bad('I can come {times}.', { auto: { clear: false, finished: false } }, UNCLEAR);
+  ok('What size is the shelf?', { auto: { clear: false, finished: false } });
+  ok('I can come {times}.', { auto: null });
 });
 
-test('other numbers are not clock times', () => {
+test('questions about the job are left alone', () => {
   for (const text of [
-    'If the job takes less than an hour, I charge $85 flat.', 'It usually takes 1-2 hours.', 'It takes from 2 to 4 hours.', 'About 30 minutes, 45 at most.',
-    'Is it a 65 inch TV?', 'A 12" shelf or a 10-inch one?', 'I can mount 2 or 3 shelves.', 'I can help with all 3.', 'Is the wall 8x10 feet?',
-    'Is it at 5 Example St?', 'Is it 12-34 Example Ave, Apt 2?', 'Is it on the 2nd floor?', 'Do you need two chairs and three tables put together?',
-    'Which one works for you?', 'Is it a 6-drawer dresser?', 'Feel free to send photos today.', 'That is 100% fine, and 2.5 feet is enough.', 'Good morning! Please send a photo.', 'Do mornings or afternoons suit you?',
-    'Is it needed by December 29?', 'I\'ll confirm today.',
-  ]) {
-    ok(text, []);
-    ok(text, [], '', null);
+    'Does the work need to be done by Friday?', 'What days work for you this week?', 'Which works better for you, 1 big shelf or 2?',
+    'Once you pick a time, I\'ll book you.', 'Have you booked the elevator? Is it confirmed?', 'Is the delivery confirmed for this week?', 'How many doors, 2 or 3?',
+    'Is it 2 or 3 shelves?', 'Do you have 4, or just 2?', 'Got it, 2 doors and 1 window.', 'Is there a deadline, like Friday?', 'Do you need it finished before December 29?',
+    'If the job takes less than an hour, I charge $85 flat.', 'My rate is $69 per hour with a 2-hour minimum ($138).', 'It takes about 30 minutes after 2 hours of drying.',
+    'It dries after 2 or 3 hours.', 'Is it at 5 Example St?', 'Is it on the 2nd floor?', 'Is it 1/2 or 3/4 plywood?', 'Is the wall in direct sun?', 'I see you need two shelves.',
+    'Could you send a photo today?', 'I\'ll get back to you today.', 'Good morning! Do mornings or afternoons suit you?', 'I\'ll confirm it shortly.', 'It\'s not confirmed yet.',
+    'May I look at 2 photos?',
+  ]) for (const slots of [FREE, null]) {
+    ok(text, { slots });
+    ok(text, { slots, auto: null });
   }
 });
 
-test('a bare number is a time only next to a day, a visit or another time', () => {
+test('a visit is never settled', () => {
+  const customer = 'Tuesday at 10 AM works. December 29 is fine.';
   for (const text of [
-    'How many doors, 2 or 3?', 'Is it 2 or 3 shelves?', 'Do you have 4, or just 2?', 'Are there 3?', 'Got it, 2 doors and 1 window.',
-    'Feel free to send photos. Is it 2 or 3?',
+    'Tuesday at 10 AM it is!', 'Tuesday at 10 AM is yours.', 'I\'ll come Tuesday at 10 AM then.', 'I\'m confirming you for Tuesday at 10 AM.',
+    'Great, I\'ve got you for Tuesday at 10 AM.', 'I\'ll hold Tuesday at 10 AM for you.', 'Your appointment for Tuesday, December 29 at 10 AM is set.',
+  ]) bad(text, { customer });
+  assert.deepEqual(flaws('Your slot is reserved: Tuesday at 10 AM.', { customer }), [TIME, BOOKED]);
+  for (const text of [
+    'You\'re booked!', 'Great, you’re all set for the visit.', 'It\'s booked.', 'Your visit is confirmed.', 'You\'re locked in.', 'I\'ve scheduled you.', 'You\'re on the schedule.',
+    'See you then!', 'See you soon.', 'Your spot is reserved.',
   ]) {
-    ok(text, []);
-    ok(text, [], '', null);
-    assert.equal(namesTime(text), false, text);
+    bad(text, {}, BOOKED);
+    bad(text, { slots: null, auto: null }, BOOKED);
   }
+  bad('See you {times}.', {}, BOOKED);
+  ok('I\'ll message you once it\'s confirmed.');
+});
+
+test('days and times that nobody offered are refused', () => {
   for (const text of [
-    'Would 3 work for you?', 'I can come, say, 3.', 'I\'m free, 2 or 3?', 'What time, 2 or 3?', 'Is 2 or 3 PM better?', 'At 3?', 'Around 3?', 'By 3?', '3ish?',
-    'Tuesday: 2 or 3?', 'December 29, 3?',
+    'Monday would be good.', 'Would Monday suit you?', 'Shall we say Monday?', 'I have an opening Monday.', '{times} or Monday if you prefer.', '{times} or later',
+    '{times} or any time after', 'I can come in the morning.', 'I\'m free all week.', 'I\'m available any time.', 'I can come right now.', 'I can come by in two hours.',
+    'Tomorrow is fine.', 'Tonight?', 'Next week works.', 'How about the weekend?', 'I can come December 31.', 'I can come 12/31.', 'I can come the 31st.', 'Is Thurs OK?',
+    'Would 3 PM work?', 'Would 3:30 work?', 'How about noon?', '3 o’clock?', 'I can come at 3.', 'I can come after 3 if you like.', 'I can come today.',
+    'Can I stop by Friday?', 'Do you need me to come by Friday?',
   ]) {
-    bad(text, []);
-    bad(text, [], '', null);
+    bad(text);
+    bad(text, { auto: null });
+    if (!text.includes('{times}')) bad(text, { slots: null });
   }
-  bad('Tuesday at 10 AM.\n- 1\n- 3', [TEN, ONE]);
 });
 
-test('only the owner says that a visit is booked', () => {
-  const booked = 'ИИ написал, что визит назначен, ответ не отправлен.';
-  for (const text of [
-    'You\'re booked for Tuesday at 10 AM.', 'Great, you’re booked!', 'It\'s booked.', 'You are all set for Tuesday.', 'You\'re all set, Tuesday at 10 AM.',
-    'Confirmed for Tuesday at 10 AM.', 'Tuesday at 10 AM is confirmed.', 'Confirmed! Tuesday at 10 AM.', 'I\'ve scheduled you for Tuesday.', 'I have you down for 10 AM.', 'I\'ve reserved 10 AM for you.',
-    'I\'ll put you on the schedule.', 'You\'re on the schedule.', 'Your visit on Tuesday is scheduled.', 'Your appointment has been confirmed.',
-    'See you Tuesday!', 'See you tomorrow.', 'Great, see you then.', 'See you at 10.', 'Looking forward to seeing you on Tuesday.', 'I\'ll be there at 10 AM.',
-    'If that works, you\'re booked.', 'I\'m not free Monday but you\'re booked for Tuesday.', 'We\'re on for Tuesday.',
-  ]) assert.equal(bookedFlaw(text), booked, text);
-  for (const text of [
-    'Got it, tomorrow at 10 AM. Let me confirm my schedule first.', 'Got it. I\'ll confirm it shortly.', 'I\'ll message you once it\'s confirmed.', 'I can\'t confirm yet.',
-    'It\'s not confirmed yet.', 'I\'ll let you know as soon as you\'re on the schedule.', 'I\'m fully booked today.', 'Tomorrow is booked, but Tuesday at 10 AM is free.',
-    'That time is already booked.', 'I can see you Tuesday at 10 AM.', 'Is the delivery already scheduled?', 'Glad you\'re all set. Good luck!',
-    'I can come Tuesday at 10 AM or 1 PM.', 'My rate is $69 per hour with a 2-hour minimum ($138).', 'Got it, Tuesday at 10 AM. I\'ll get that confirmed for you shortly.',
-  ]) assert.equal(bookedFlaw(text), '', text);
-});
-
-test('each time belongs to its own day', () => {
-  const slots = [slot('2026-12-29T10:00'), slot('2026-12-30T13:00')];
-  const ids = ['2026-12-29T10:00', '2026-12-30T13:00'];
-  ok('I can come Tuesday at 10 AM or Wednesday at 1 PM.', ids, '', slots);
-  ok('Does 10 AM Tuesday or 1 PM on Wednesday work?', ids, '', slots);
-  ok('I\'m free:\n- Tuesday, December 29 at 10 AM\n- Wednesday, December 30 at 1 PM', ids, '', slots);
-  bad('I can come Tuesday at 1 PM or Wednesday at 10 AM.', ids, '', slots);
-  bad('Does 1 PM Tuesday or 10 AM Wednesday work?', ids, '', slots);
-  bad('Tuesday at 10 AM. Wednesday also works.', [TEN]);
-  bad('I can come Tuesday or Wednesday at 1 PM.', ids, '', slots);
-  bad('I can come at 10 AM on Tuesday or Wednesday.', ids, '', slots);
-  ok('Tomorrow is full, but 10 AM on Tuesday is free.', [TEN], 'Can you come tomorrow?');
-});
-
-test('dates must fit the offer', () => {
-  ok('I can come Tuesday, December 29th, at 10 AM.', [TEN]);
-  ok('I can come Tuesday (12/29) at 10 AM.', [TEN]);
-  bad('I can come Tuesday, December 30 at 10 AM.', [TEN]);
-  bad('I can come Tuesday the 30th at 10 AM.', [TEN]);
-  bad('I can come at 10 AM.', [TEN]); // no day at all
-  const later = [slot('2027-01-05T10:00')];
-  // The customer would take a bare weekday for the nearest one.
-  bad('I can come Tuesday at 10 AM.', ['2027-01-05T10:00'], '', later);
-  ok('I can come Tuesday, January 5 at 10 AM.', ['2027-01-05T10:00'], '', later);
-  bad('I can come next Tuesday at 10 AM.', [TEN]);
-});
-
-test('today and tomorrow are New York days at the moment of checking', () => {
-  clock('2026-12-28T23:59');
-  ok('I can come tomorrow at 10 AM.', [TEN]);
-  bad('I can come today at 10 AM.', [TEN]);
-  bad('I can come the day after tomorrow at 10 AM.', [TEN]);
-  clock('2026-12-29T00:01');
-  bad('I can come tomorrow at 10 AM.', [TEN]);
-  ok('I can come today at 10 AM.', [TEN]);
-});
-
-test('a time without the hour is a promise too', () => {
-  for (const text of [
-    'I can come Tuesday morning.', 'Any time tomorrow is fine.', 'I\'m free this afternoon.', 'Tonight is fine.', 'I can come tomorrow.',
-    'Does Tuesday work for you?', 'I\'m available this weekend.', 'I have Friday open.', 'Friday is free.', 'Let\'s do Friday.',
-  ]) {
-    bad(text, []);
-    bad(text, [], '', []);
-    bad(text, [], '', null);
+test('the customer\'s own time needs confirming', () => {
+  bad('I\'m free Monday at 3 PM.', { customer: 'Monday at 3 PM?' });
+  bad('I can come at 5 PM.', { customer: 'I get home at 5 PM' });
+  bad('I can come Tuesday at 3 PM.', { customer: 'Tuesday is good. My kid gets home at 3pm' });
+  for (const end of ['Let me confirm my schedule first.', 'I\'ll confirm it shortly.', 'I’ll confirm shortly.', 'Let me check my schedule.', 'I\'ll confirm the exact time soon.']) {
+    ok(`Got it, Monday at 3 PM. ${end}`, { customer: 'monday at 3pm?' });
+    bad(`Got it, Monday at 4 PM. ${end}`, { customer: 'monday at 3pm?' });
+    bad(`Got it, Friday at 3 PM. ${end}`, { customer: 'monday at 3pm?' });
   }
-  bad('I can come Tuesday morning.', [TEN]); // the slot isn't named
-  ok('Tuesday morning is free: 10 AM.', [TEN]);
-  bad('Tuesday at 10 AM, or Wednesday morning.', [TEN]);
-  ok('Got it, Tuesday morning. Let me confirm my schedule first.', [], 'Is Tuesday morning possible?');
-  bad('Tuesday afternoon works.', [], 'Is Tuesday morning possible?');
+  bad('Got it, Monday at 3 PM. Let me confirm the wall type.', { customer: 'Monday at 3 PM?' });
+  // The owner reads a draft.
+  ok('I\'m free Monday at 3 PM.', { customer: 'Monday at 3 PM?', auto: null });
+  ok('Got it, 3 PM. I\'ll confirm it shortly.', { customer: 'at 3?' });
+  bad('Got it, 3 AM. I\'ll confirm it shortly.', { customer: '3pm' });
 });
 
-test('a time of the customer counts only on the customer\'s day', () => {
-  ok('Got it, Wednesday at 5:30 PM. Let me confirm my schedule first.', [], 'Wednesday at 5:30?');
-  bad('Got it, Thursday at 5:30 PM.', [], 'Wednesday at 5:30?');
-  ok('Got it, Wednesday at 5:30 PM.', [], 'Can you come Wednesday?\n5:30pm is best');
-  bad('How about 5 PM?', [], 'I have 5 shelves');
-  ok('I don\'t have 3 PM on Tuesday, but 1 PM is free.', [ONE], 'Tuesday at 3pm?');
+test('handing over an offered time needs confirming too', () => {
+  const auto = { clear: true, finished: true };
+  bad('Got it, {times}.', { auto });
+  ok('Got it, {times}. I\'ll confirm it shortly.', { auto });
 });
 
-test('an empty list and a missing one both allow no offers', () => {
-  bad('I can come Tuesday at 10 AM.', [TEN], '', []);
-  bad('Sounds good.', [TEN], '', null);
-  ok('Sounds good.', [], '', null);
-  ok('Got it, 5:30 PM.', [], 'Can you do 5:30pm?', null);
+test('without a calendar a draft may name the time from the owner\'s wish', () => {
+  ok('I can come tomorrow at 3 PM.', { slots: null, auto: null });
 });
 
-test('namesTime tells whether there is a time to check', () => {
-  for (const text of ['At 10 AM?', 'Tuesday morning', 'See you tomorrow']) assert.equal(namesTime(text), true, text);
-  for (const text of ['My rate is $69 per hour with a 2-hour minimum ($138).', 'Is it a 65 inch TV?']) assert.equal(namesTime(text), false, text);
-});
-
-test('the customer\'s words keep the day they were said on', () => {
+test('the customer\'s days are the days they meant', () => {
   const said = (from: Message['from'], text: string, sentAt: string): Message => ({ id: text, from, text, sentAt: new Date(at(sentAt)).toISOString(), attachments: [] });
   const lead = {
     description: 'Need it today', createdAt: new Date(at('2026-12-26T12:00')).toISOString(),
     details: [{ question: 'At 9 AM?', answer: 'At 8 AM' }],
-    times: [{ start: '2026-12-29T15:00:00.000Z', end: '2026-12-29T17:00:00.000Z' }, { start: '2026-12-30T15:00:00.000Z', end: '' }],
-    messages: [said('business', 'How about 7 PM?', '2026-12-28T12:00'), said('customer', 'Tomorrow at 4pm or tonight', '2026-12-28T23:50')],
+    times: [{ start: '2026-12-31T15:00:00.000Z', end: '2026-12-31T17:00:00.000Z' }],
+    messages: [said('business', 'How about 7 PM?', '2026-12-28T12:00'), said('customer', 'Tomorrow at 4pm', '2026-12-28T23:50')],
   } as unknown as Lead;
-  assert.equal(customerWords(lead), [
-    'Need it December 26', 'At 8 AM', 'December 29 at 4pm or December 28 evening',
-    'Tuesday, December 29, 10:00 AM', 'Tuesday, December 29, 12:00 PM', 'Wednesday, December 30, 10:00 AM',
-  ].join('\n'));
+  const customer = customerWords(lead);
+  assert.equal(customer, ['Need it December 26', 'At 8 AM', 'December 29 at 4pm', 'Thursday, December 31, 10:00 AM'].join('\n'));
   clock('2026-12-29T00:05');
-  ok('Got it, today at 4 PM.', [], customerWords(lead));
-  bad('Got it, tomorrow at 4 PM.', [], customerWords(lead));
-  ok('Got it, Wednesday at 10 AM.', [], customerWords(lead));
+  ok('Got it, today at 4 PM. I\'ll confirm shortly.', { customer });
+  ok('Got it, Tuesday at 4 PM. I\'ll confirm shortly.', { customer });
+  bad('Got it, tomorrow at 4 PM. I\'ll confirm shortly.', { customer });
+  ok('Got it, Thursday at 10 AM. I\'ll confirm shortly.', { customer });
+  bad('Got it, Thursday at noon. I\'ll confirm shortly.', { customer }); // the end of the window
 });

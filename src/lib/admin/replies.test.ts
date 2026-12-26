@@ -33,13 +33,17 @@ const file = (name: string) => path.join(dir, name);
 const save = (name: string, value: object) => writeFileSync(file(name), JSON.stringify(value));
 const savedLead = (): Lead => JSON.parse(readFileSync(file('thumbtack.json'), 'utf8')).leads[0];
 
-type Answer = { reply: string; offers: string[] };
-const OFFER: Answer = { reply: 'I can come Tuesday at 10 AM. Does that work?', offers: ['2026-12-29T10:00'] };
-const PLAIN: Answer = { reply: 'What size is the shelf?', offers: [] };
+type Answer = { reply: string; russian: string; offers: string[]; job_clear: boolean; finished?: boolean };
+const OFFER: Answer = { reply: 'I can come {times}. Does that work?', russian: 'Могу приехать: {times}. Подходит?', offers: ['2026-12-29T10:00'], job_clear: true };
+const SENT = 'I can come Tuesday, December 29 at 10:00 AM. Does that work?';
+const SENT_RU = 'Могу приехать: вторник, 29 декабря, 10:00. Подходит?';
+const PLAIN: Answer = { reply: 'What size is the shelf?', russian: 'Перевод', offers: [], job_clear: false };
 
 let answer: Answer;
 /** What Jobber says to each read: visits, or null when it's down. */
 let calendars: (object[] | null)[];
+/** Runs while Jobber answers. */
+let onCalendar: () => void;
 let steps: string[];
 let sent: string[];
 let question: { system: string; text: string; schema: { required: string[] } };
@@ -52,7 +56,7 @@ beforeEach(() => {
   mock.timers.reset();
   mock.timers.enable({ apis: ['Date'], now: NOW });
   mock.method(console, 'error', () => {});
-  [answer, calendars, steps, sent] = [OFFER, [[], []], [], []];
+  [answer, calendars, steps, sent, onCalendar] = [OFFER, [[], []], [], [], () => {}];
   const tokens = { access: 'access', refresh: 'refresh', expiresAt: Date.parse('2100-01-01') };
   save('jobber-tokens.json', tokens);
   save('thumbtack-tokens.json', tokens);
@@ -68,13 +72,14 @@ beforeEach(() => {
     const body = init.body ? JSON.parse(String(init.body)) : {};
     if (url.startsWith('https://api.getjobber.com/')) {
       steps.push('jobber');
+      onCalendar();
       const nodes = calendars.shift();
       return nodes ? Response.json({ data: { scheduledItems: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } } }) : new Response('', { status: 503 });
     }
     if (url.startsWith('https://api.anthropic.com/')) {
       steps.push('ai');
       question = { system: body.system, text: body.messages[0].content.at(-1).text, schema: body.output_config.format.schema };
-      const text = JSON.stringify({ send: true, finished: false, reason: '', russian: 'Перевод', ...answer });
+      const text = JSON.stringify({ send: true, finished: false, reason: '', ...answer });
       return Response.json({ id: 'm', type: 'message', role: 'assistant', model: 'test', content: [{ type: 'text', text }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } });
     }
     assert.ok(url.startsWith('https://api.thumbtack.com/'), url);
@@ -90,12 +95,14 @@ beforeEach(() => {
 
 test('an automatic reply offers a free time, read again right before sending', async () => {
   await runAutopilot();
-  assert.deepEqual(sent, [OFFER.reply]);
+  assert.deepEqual(sent, [SENT]);
+  assert.equal(savedLead().messages[0].ru, SENT_RU);
   assert.deepEqual(steps, ['messages', 'jobber', 'ai', 'messages', 'jobber', 'send']);
   assert.match(question.text, /"free_times": \[\s*\{\s*"id": "2026-12-26T15:00",\s*"label": "Saturday, December 26, 3:00 PM"/);
   assert.match(question.system, /TIME: "free_times" lists the only visit start times that are free/);
+  assert.match(question.system, /only when the job is completely clear/);
   assert.doesNotMatch(question.system, /You can't see the owner's calendar/);
-  assert.ok(question.schema.required.includes('offers'));
+  assert.ok(question.schema.required.includes('offers') && question.schema.required.includes('job_clear'));
 });
 
 test('a time taken while the AI was writing stops the lead', async () => {
@@ -115,7 +122,7 @@ test('no second answer from Jobber stops an offer', async () => {
 });
 
 test('a time that was never free stops the lead before the second read', async () => {
-  answer = { reply: 'I can come Tuesday at 7 PM.', offers: [] };
+  answer = { ...PLAIN, reply: 'I can come Tuesday at 7 PM.' };
   await runAutopilot();
   assert.deepEqual(steps, ['messages', 'jobber', 'ai']);
   assert.equal(savedLead().auto?.log.at(-1)?.note, FLAW);
@@ -123,17 +130,53 @@ test('a time that was never free stops the lead before the second read', async (
 
 test('a reply that says the visit is booked is not sent, with or without a schedule', async () => {
   const booked = 'ИИ написал, что визит назначен, ответ не отправлен.';
-  answer = { reply: 'You\'re booked for Tuesday at 10 AM.', offers: OFFER.offers };
+  answer = { ...PLAIN, reply: 'You\'re booked, thank you!' };
   await runAutopilot();
   assert.deepEqual(sent, []);
   assert.equal(savedLead().auto?.log.at(-1)?.note, booked);
-  answer = { reply: 'It\'s booked, thank you!', offers: [] };
   calendars = [null];
   await tryFirstReply('production', '1');
   assert.equal(savedLead().trial?.silent, booked);
 });
 
-test('a reply without times needs no second read', async () => {
+test('an unclear job gets no offer', async () => {
+  answer = { ...OFFER, job_clear: false };
+  await runAutopilot();
+  assert.deepEqual(sent, []);
+  assert.equal(savedLead().auto?.log.at(-1)?.note, 'ИИ предложил время, хотя работа ещё не ясна, ответ не отправлен.');
+});
+
+test('a message from the customer during the second read puts the reply off', async () => {
+  onCalendar = () => {
+    if (steps.filter((s) => s === 'jobber').length < 2) return;
+    const lead = savedLead();
+    save('thumbtack.json', { leads: [{ ...lead, messages: [{ id: 'new', from: 'customer', text: 'Tuesday is bad', sentAt: now(), attachments: [] }] }], reviews: [], lastEventAt: '' });
+  };
+  await runAutopilot();
+  assert.deepEqual(sent, []);
+  const { auto } = savedLead();
+  assert.ok(!auto?.stopped && !auto?.sending);
+  assert.equal(auto?.replyAt, new Date(NOW + 30_000).toISOString());
+});
+
+test('a reminder never offers a time', async () => {
+  const lead = savedLead();
+  const reminder = () => save('thumbtack.json', { leads: [{ ...lead, auto: { ...lead.auto, replyAt: undefined, followUpAt: now() } }], reviews: [], lastEventAt: '' });
+  reminder();
+  answer = PLAIN;
+  await runAutopilot();
+  assert.deepEqual(steps, ['messages', 'ai', 'messages', 'send']);
+  assert.match(question.text, /Don't name a visit time\./);
+  assert.doesNotMatch(question.system + question.text, /free_times/);
+  reminder();
+  answer = OFFER;
+  sent = [];
+  await runAutopilot();
+  assert.deepEqual(sent, []);
+  assert.equal(savedLead().auto?.log.at(-1)?.note, FLAW);
+});
+
+test('a reply without offers needs no second read', async () => {
   answer = PLAIN;
   await runAutopilot();
   assert.deepEqual(sent, [PLAIN.reply]);
@@ -152,7 +195,7 @@ test('with Jobber down replies work as before', async () => {
 test('trial mode reads the calendar once and sends nothing', async () => {
   await tryFirstReply('production', '1');
   assert.deepEqual(steps, ['jobber', 'ai']);
-  assert.equal(savedLead().trial?.reply, OFFER.reply);
+  assert.deepEqual([savedLead().trial?.reply, savedLead().trial?.russian], [SENT, SENT_RU]);
   calendars = [[visit]];
   save('thumbtack.json', { leads: [{ ...savedLead(), trial: undefined }], reviews: [], lastEventAt: '' });
   await tryFirstReply('production', '1');
@@ -164,14 +207,18 @@ test('a draft with a flaw is kept, with a warning', async () => {
   const BOOKED = 'ИИ написал, что визит назначен. Проверьте это.';
   const slots: Slot[] = [{ start: Date.parse('2026-12-29T10:00:00-05:00'), end: Date.parse('2026-12-29T12:00:00-05:00') }];
   const draft = (list: Slot[] | null) => draftReply(savedLead(), emptyRules(), DEFAULT_MODEL, '', '', list);
-  assert.deepEqual(await draft(slots), { reply: OFFER.reply, russian: 'Перевод' });
+  answer = { ...OFFER, job_clear: false };
+  assert.deepEqual(await draft(slots), { reply: SENT, russian: SENT_RU });
   assert.match(question.text, /It is Saturday, December 26, 2026 at 12:00\sPM in New York\./);
-  assert.deepEqual(await draft([]), { reply: OFFER.reply, russian: 'Перевод', warning: WRONG_TIME });
-  assert.match(question.text, /"free_times": \[\]/);
-  // Not checked without a schedule: the owner's wish may name a time, and the owner reads the draft.
-  assert.deepEqual(await draft(null), { reply: OFFER.reply, russian: 'Перевод' });
-  assert.match(question.text, /<\/lead>\n\nWrite the next reply to this customer\.$/);
-  answer = { reply: 'You\'re booked for Tuesday at 11 AM.', offers: [] };
+  assert.ok(!question.schema.required.includes('job_clear'));
+  assert.doesNotMatch(question.system, /completely clear/);
+  answer = { ...OFFER, reply: 'I can come {times} or Friday at 9 AM.' };
+  assert.deepEqual(await draft(slots), { reply: 'I can come Tuesday, December 29 at 10:00 AM or Friday at 9 AM.', russian: SENT_RU, warning: WRONG_TIME });
+  answer = { ...PLAIN, reply: 'You\'re booked. See you Tuesday at 11 AM.' };
   assert.equal((await draft(slots)).warning, `${WRONG_TIME} ${BOOKED}`);
-  assert.equal((await draft(null)).warning, BOOKED);
+  assert.match(question.text, /"free_times": \[/);
+  // Without a schedule the owner's wish may name a time.
+  answer = { ...PLAIN, reply: 'I can come Tuesday at 11 AM.' };
+  assert.deepEqual(await draft(null), { reply: answer.reply, russian: 'Перевод' });
+  assert.match(question.text, /<\/lead>\n\nWrite the next reply to this customer\.$/);
 });

@@ -32,7 +32,11 @@ CLOSING: If the customer declined, hired someone else, asked to stop or will wri
 };
 
 const NO_CALENDAR = `TIME: You can't see the owner's calendar. Never say a time is free or booked unless the owner's wish gives it.`;
-const FREE_TIMES = `TIME: "free_times" lists the only visit start times that are free, in New York time. When a visit is the natural next step, offer up to three of them and return their ids in "offers". If the customer wants a time that isn't listed, offer the nearest listed ones. Never say a time is booked or confirmed: the owner confirms it. When the customer agrees to a time, say you'll confirm it shortly and offer nothing new. If "free_times" is empty, don't offer a time. When you repeat a listed time the customer agreed to, return its id in "offers" too.`;
+const FREE_TIMES = `TIME: "free_times" lists the only visit start times that are free, in New York time.`;
+const OFFERING = `To offer times, return the ids of up to three of them in "offers" and put {times} once in "reply" and once in "russian", where the times belong. It becomes, for example, "Tuesday, December 29 at 10:00 AM or 1:00 PM". Never write an offered day or time yourself, also when rewriting a text that has them. If the customer wants a time that isn't listed, offer the nearest listed ones without repeating theirs. If "free_times" is empty, don't offer a time.
+Never say a time is booked or confirmed: the owner confirms it. When the customer agrees to a listed time, return its id and write "Got it, {times}. I'll confirm it shortly." Offer nothing new. When you repeat any other time the customer named, say that you still need to confirm your schedule.`;
+const DRAFT_TIMES = `${FREE_TIMES} When a visit is the natural next step, offer some of them. ${OFFERING}`;
+const AUTO_TIMES = `${FREE_TIMES} Offer times only when the job is completely clear: nothing that changes price, scope or feasibility is left to ask, no photo is needed, and a visit is the next step. Only then set "job_clear" to true. Otherwise ask the one most useful question and offer nothing. A message that offers times asks nothing about the job. ${OFFERING}`;
 
 /** What stays true for any business, whatever the settings say. */
 const CORE = `You draft replies for the owner of a small service business. Customers write to the owner on Thumbtack. The owner reads every draft, edits it if needed, and sends it.
@@ -79,5 +83,5 @@ const withSettings = (core: string, r: Rules) =>
   [core, ...SECTIONS.filter(([key]) => r[key].trim()).map(([key, title]) => `${title}\n${r[key].trim()}`)].join('\n\n');
 
 /** `calendar`: the lead comes with the owner's free times. */
-export const systemPrompt = (r: Rules, calendar: boolean) => withSettings(`${CORE}\n\n${calendar ? FREE_TIMES : NO_CALENDAR}`, r);
-export const autoPrompt = (r: Rules, calendar: boolean) => withSettings(`${AUTO_CORE}\n\n${HONESTY}\n\n${calendar ? FREE_TIMES : NO_CALENDAR}`, r);
+export const systemPrompt = (r: Rules, calendar: boolean) => withSettings(`${CORE}\n\n${calendar ? DRAFT_TIMES : NO_CALENDAR}`, r);
+export const autoPrompt = (r: Rules, calendar: boolean) => withSettings(`${AUTO_CORE}\n\n${HONESTY}\n\n${calendar ? AUTO_TIMES : NO_CALENDAR}`, r);

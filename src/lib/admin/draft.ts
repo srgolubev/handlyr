@@ -4,7 +4,7 @@ import { AiError, type Part } from './aiError';
 import type { AiModel } from './aiModels';
 import { autoPrompt, systemPrompt } from './draftRules';
 import type { Lead } from './leads';
-import { bookedFlaw, customerWords, IN_DRAFT, offerFlaw, slotList } from './offer';
+import { customerWords, fillTimes, IN_DRAFT, slotList, timeFlaws } from './offer';
 import type { Rules } from './rules';
 import type { Slot } from './slots';
 
@@ -69,10 +69,10 @@ export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish:
     system: systemPrompt(rules, slots !== null), schema: SCHEMA, ...ask(lead, task, slots),
   });
   if (typeof reply !== 'string' || !reply.trim() || typeof russian !== 'string') throw new AiError('ИИ не смог написать черновик. Попробуйте ещё раз');
-  // The owner may have named a time in the wish, so without a calendar there is nothing to check it against.
-  const flaws = [slots ? offerFlaw(reply, idsOf(offers), slots, customerWords(lead)) : '', bookedFlaw(reply)];
-  const warning = flaws.filter(Boolean).map((f) => IN_DRAFT[f]).join(' ');
-  return { reply: reply.trim(), russian: russian.trim(), ...(warning && { warning }) };
+  const ids = idsOf(offers);
+  const warning = timeFlaws({ reply, russian, offers: ids }, slots, customerWords(lead)).map((f) => IN_DRAFT[f]).join(' ');
+  const written = (text: string, language: 'en' | 'ru') => fillTimes(text.trim(), ids, slots ?? [], language);
+  return { reply: written(reply, 'en'), russian: written(russian, 'ru'), ...(warning && { warning }) };
 }
 
 /** What to do without the owner. An empty `reply` means keep silent. */
@@ -89,15 +89,15 @@ const DECISION = {
   type: 'object',
   properties: {
     send: { type: 'boolean' }, finished: { type: 'boolean' }, reason: { type: 'string' }, reply: { type: 'string' }, russian: { type: 'string' },
-    offers: OFFERS,
+    offers: OFFERS, job_clear: { type: 'boolean', description: 'Whether nothing about the job is left to ask.' },
   },
-  required: ['send', 'finished', 'reason', 'reply', 'russian', 'offers'],
+  required: ['send', 'finished', 'reason', 'reply', 'russian', 'offers', 'job_clear'],
   additionalProperties: false,
 };
 
 const TASKS = {
   reply: 'Answer this customer.',
-  followup: 'The customer has not answered your last message for a while. Write one short friendly reminder of 1-2 sentences that makes it easy to answer. Don\'t repeat your last message, don\'t press, don\'t offer discounts. Keep silent if the customer said they would write later, or if the next step is the owner\'s.',
+  followup: 'The customer has not answered your last message for a while. Write one short friendly reminder of 1-2 sentences that makes it easy to answer. Don\'t repeat your last message, don\'t press, don\'t offer discounts. Keep silent if the customer said they would write later, or if the next step is the owner\'s. Don\'t name a visit time.',
 };
 
 const LONGEST = 1200;
@@ -112,9 +112,9 @@ function flaw(reply: string, lead: Lead, rules: Rules): string {
   return '';
 }
 
-/** Decides on a message nobody will check before it's sent. */
+/** Decides on a message nobody will check before it's sent. A reminder never offers times, so it gets no `slots`. */
 export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: keyof typeof TASKS, slots: Slot[] | null): Promise<Decision> {
-  const got = await askJson<Partial<Decision> & { send?: boolean }>(model, {
+  const got = await askJson<Partial<Decision> & { send?: boolean; job_clear?: boolean }>(model, {
     system: autoPrompt(rules, slots !== null), schema: DECISION, ...ask(lead, `${nowInNewYork()} ${TASKS[kind]}`, slots),
   });
   const reason = typeof got.reason === 'string' ? got.reason.trim().slice(0, 300) : '';
@@ -122,6 +122,12 @@ export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: key
   const reply = typeof got.reply === 'string' ? got.reply.trim() : '';
   if (got.send !== true || !reply) return silent(reason || 'ИИ решил не отвечать.');
   const offers = idsOf(got.offers);
-  const wrong = flaw(reply, lead, rules) || offerFlaw(reply, offers, slots, customerWords(lead)) || bookedFlaw(reply);
-  return wrong ? silent(wrong) : { reply, russian: (got.russian ?? '').trim(), offers, finished: got.finished === true, reason };
+  const russian = (got.russian ?? '').trim();
+  const finished = got.finished === true;
+  const [wrong] = [
+    flaw(reply, lead, rules),
+    ...timeFlaws({ reply, russian, offers, auto: { clear: got.job_clear === true, finished } }, slots, customerWords(lead)),
+  ].filter(Boolean);
+  if (wrong) return silent(wrong);
+  return { reply: fillTimes(reply, offers, slots ?? [], 'en'), russian: fillTimes(russian, offers, slots ?? [], 'ru'), offers, finished, reason };
 }
