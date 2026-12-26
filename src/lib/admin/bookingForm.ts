@@ -1,6 +1,6 @@
 // The form for scheduling a lead in Jobber. Shared by the chat and the API.
 import { normalizePhone } from './contacts';
-import type { Lead } from './leads';
+import type { Booking, Lead } from './leads';
 import { nyDate, nyLocal, nyMoment } from './slots';
 
 export interface BookingForm {
@@ -27,6 +27,11 @@ export const LIMITS: Record<keyof BookingForm, number> = {
   title: 200, notes: 5000, requestId: 200, message: 16_000,
 };
 const FIELDS = Object.keys(LIMITS) as (keyof BookingForm)[];
+
+/** What a job is made of. */
+export const FIXED = ['name', 'phone', 'street', 'apt', 'city', 'state', 'zip', 'title', 'requestId'] as const;
+/** Whether the job exists, or may exist. Then only the time, notes and message can still change. */
+export const isFixed = (b?: Booking) => Boolean(b && (b.jobId || b.pending === 'job'));
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -96,7 +101,8 @@ const NAMELESS = 'Без имени';
 export const nameOf = (lead: Lead) => (lead.name === NAMELESS ? '' : lead.name);
 
 const NEAR = 60 * MINUTE;
-const sameText = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase();
+/** A name to compare. */
+export const sameText = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase();
 
 /** The requests with the likely ones first, and the one that is clearly this lead's: the only one that matches at all. */
 export function matchRequests(lead: Lead, all: JobberRequest[]): { list: JobberRequest[]; chosen: string } {

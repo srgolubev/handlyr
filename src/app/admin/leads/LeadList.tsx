@@ -4,6 +4,8 @@ import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { lastActivity, tabOf, type Lead, type LeadData, type LeadTab, type TtEnv } from '@/lib/admin/leads';
 import { PROFILES, profileOf, type ProfileId } from '@/lib/admin/rules';
+import type { Booked } from '@/lib/admin/booking';
+import type { BookingForm } from '@/lib/admin/bookingForm';
 import { call } from '../api';
 import Icon from '../Icon';
 import Sheet from '../Sheet';
@@ -199,6 +201,21 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     replace(lead);
   }
 
+  /** Pressing again is always safe: the site checks first what was already done. */
+  async function book(id: string, form: BookingForm, seen: string): Promise<Booked> {
+    setNotice('');
+    const res = await fetch(`/api/admin/leads/${id}/booking`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ form, seen }),
+    }).catch(() => null);
+    const body = await res?.json().catch(() => null);
+    if (!res?.ok || !body) throw new Error(body?.error || 'Сайт не ответил. Нажмите кнопку ещё раз, проверю, что уже создано.');
+    const { lead, problem } = body as Booked;
+    replace(lead);
+    // The form closes by itself then.
+    if (lead.booking?.visitId && problem) setNotice(`${lead.name}: визит записан в Jobber. ${problem}`);
+    return body;
+  }
+
   async function remove(id: string) {
     await call(`/api/admin/leads/${id}${suffix}`, 'DELETE');
     closeChat();
@@ -304,7 +321,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
 
       {opened ? (
         <Chat
-          key={opened.id} lead={opened} jobber={jobber} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onDelete={remove}
+          key={opened.id} lead={opened} onBook={jobber ? book : undefined} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onDelete={remove}
           onTranslate={canTranslate ? translate : undefined}
           api={authorized ? {
             draft: drafts[opened.id] ?? '', onDraft: (text) => setDraft(opened.id, text), onLoad: loadHistory, onSend: send,

@@ -1,13 +1,18 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import type { Booked } from '@/lib/admin/booking';
 import type { BookingDraft } from '@/lib/admin/bookingDraft';
-import { bookingErrors, confirmation, endFrom, endOn, firstNameOf, isPast, LIMITS, type BookingForm } from '@/lib/admin/bookingForm';
+import {
+  bookingErrors, confirmation, endFrom, endOn, firstNameOf, FIXED, isFixed, isPast, LIMITS, parseBooking, type BookingForm,
+} from '@/lib/admin/bookingForm';
+import type { Lead } from '@/lib/admin/leads';
 import { call } from '../api';
 import Sheet from '../Sheet';
 import { when } from './format';
 
-const INPUT = 'mt-1 block min-h-11 w-full min-w-0 rounded-xl border bg-white px-3 py-2 text-base text-text-dark';
+const INPUT = 'mt-1 block min-h-11 w-full min-w-0 rounded-xl border px-3 py-2 text-base text-text-dark';
 const LABEL = 'block min-w-0 text-sm text-neutral-600';
 const CHECK_AFTER = 700;
 const NOT_CHECKED = 'Не удалось проверить расписание Jobber.';
@@ -17,10 +22,14 @@ const lastDigits = ([phone = '']: string[]) => phone && `…${phone.replace(/\D/
 
 const urlOf = (leadId: string) => `/api/admin/leads/${leadId}/booking/draft`;
 
+/** `seen` is the warning about the time that the owner has read. */
+export type OnBook = (id: string, form: BookingForm, seen: string) => Promise<Booked>;
+
 /** The form for scheduling a lead in Jobber. Closing it asks first when something was changed. */
-export default function BookingSheet({ leadId, open, onClose }: { leadId: string; open: boolean; onClose: () => void }) {
+export default function BookingSheet({ lead, open, onBook, onClose }: { lead: Lead; open: boolean; onBook: OnBook; onClose: () => void }) {
   const [asking, setAsking] = useState(false);
   const edited = useRef(false);
+  const saving = useRef(false);
   /** Where the owner was typing before the question. */
   const place = useRef<Element | null>(null);
 
@@ -38,11 +47,24 @@ export default function BookingSheet({ leadId, open, onClose }: { leadId: string
   }
 
   function close() {
-    if (!open) return;
+    if (!open || saving.current) return;
     if (asking) return setAsking(false);
     if (!edited.current) return leave();
     place.current = document.activeElement;
     setAsking(true);
+  }
+
+  /** Ends with the sheet closed, or with what the form has to show. */
+  async function book(form: BookingForm, seen: string): Promise<Booked> {
+    saving.current = true;
+    try {
+      const result = await onBook(lead.id, form, seen);
+      if (JSON.stringify(result.lead.booking?.form) === JSON.stringify(parseBooking(form))) edited.current = false;
+      if (result.lead.booking?.visitId) leave();
+      return result;
+    } finally {
+      saving.current = false;
+    }
   }
 
   return (
@@ -56,19 +78,25 @@ export default function BookingSheet({ leadId, open, onClose }: { leadId: string
           </div>
         </>
       )}
-      {open && <div hidden={asking}><Loading leadId={leadId} onEdit={() => { edited.current = true; }} /></div>}
+      {open && <div hidden={asking}><Loading lead={lead} onBook={book} onEdit={() => { edited.current = true; }} /></div>}
     </Sheet>
   );
 }
 
-function Loading({ leadId, onEdit }: { leadId: string; onEdit: () => void }) {
+interface Inside {
+  lead: Lead;
+  onBook: (form: BookingForm, seen: string) => Promise<Booked>;
+  onEdit: () => void;
+}
+
+function Loading({ lead, onBook, onEdit }: Inside) {
   const [draft, setDraft] = useState<BookingDraft | null>(null);
   const [error, setError] = useState('');
   const started = useRef(false);
 
   const load = useCallback(() => {
-    call<BookingDraft>(urlOf(leadId), 'POST').then(setDraft, (err: Error) => setError(err.message));
-  }, [leadId]);
+    call<BookingDraft>(urlOf(lead.id), 'POST').then(setDraft, (err: Error) => setError(err.message));
+  }, [lead.id]);
 
   useEffect(() => {
     if (started.current) return;
@@ -76,8 +104,8 @@ function Loading({ leadId, onEdit }: { leadId: string; onEdit: () => void }) {
     load();
   }, [load]);
 
-  if (draft) return <Fields leadId={leadId} draft={draft} onEdit={onEdit} />;
-  if (!error) return <p role="status" className="py-6 text-sm text-neutral-600">ИИ заполняет форму…</p>;
+  if (draft) return <Fields lead={lead} draft={draft} onBook={onBook} onEdit={onEdit} />;
+  if (!error) return <p role="status" className="py-6 text-sm text-neutral-600">{lead.booking ? 'Открываю форму…' : 'ИИ заполняет форму…'}</p>;
   return (
     <div role="alert" className="py-4 text-sm text-error">
       {error}
@@ -88,17 +116,29 @@ function Loading({ leadId, onEdit }: { leadId: string; onEdit: () => void }) {
 
 type Typed = Omit<BookingForm, 'start' | 'end' | 'requestId' | 'message'> & { date: string; from: string };
 
-function Fields({ leadId, draft, onEdit }: { leadId: string; draft: BookingDraft; onEdit: () => void }) {
+function Fields({ lead, draft, onBook, onEdit }: Inside & { draft: BookingDraft }) {
   const [typed, setTyped] = useState<Typed>(() => {
     const { name, phone, street, apt, city, state, zip, start, title, notes } = draft.form;
     return { name, phone, street, apt, city, state, zip, title, notes, date: start.slice(0, 10), from: start.slice(11) };
   });
   // Null until the owner changes it: then it follows the start.
-  const [ownTo, setOwnTo] = useState<string | null>(null);
-  const [ownMessage, setOwnMessage] = useState<string | null>(null);
+  const [ownTo, setOwnTo] = useState(() => {
+    const { start, end } = draft.form;
+    return end === endFrom(start, draft.duration) ? null : end.slice(11);
+  });
+  const [ownMessage, setOwnMessage] = useState(() => {
+    const { name, start, message } = draft.form;
+    return message === confirmation(firstNameOf(name), start).en ? null : message;
+  });
   const [requestId, setRequestId] = useState(draft.form.requestId);
   /** Fields the owner has left. Only their errors are shown. */
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
+  const [saving, setSaving] = useState(false);
+  /** The answer to the last press. With `what` it's about that time only. */
+  const [note, setNote] = useState({ text: '', what: '' });
+  const button = useRef<HTMLButtonElement>(null);
+  const fixed = isFixed(lead.booking);
+  const isStill = (name: string) => fixed && (FIXED as readonly string[]).includes(name);
 
   const start = typed.date && typed.from ? `${typed.date}T${typed.from}` : '';
   const usualEnd = endFrom(start, draft.duration);
@@ -127,12 +167,35 @@ function Fields({ leadId, draft, onEdit }: { leadId: string; draft: BookingDraft
     if (!checking) return;
     let stale = false;
     const timer = setTimeout(async () => {
-      const { warning } = await call<{ warning: string }>(urlOf(leadId), 'POST', { form: latest.current })
+      const { warning } = await call<{ warning: string }>(urlOf(lead.id), 'POST', { form: latest.current })
         .catch(() => ({ warning: NOT_CHECKED }));
       if (!stale) setChecked({ what: toCheck, warning });
     }, CHECK_AFTER);
     return () => { stale = true; clearTimeout(timer); };
-  }, [checking, toCheck, leadId]);
+  }, [checking, toCheck, lead.id]);
+
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const box = e.currentTarget;
+    if (Object.keys(problems).length) {
+      flushSync(() => setLeft(new Set(Object.keys(errors))));
+      return box.querySelector<HTMLElement>('[aria-invalid]')?.focus();
+    }
+    setSaving(true);
+    setNote({ text: '', what: '' });
+    let answer = { text: '', what: '' };
+    try {
+      const { warning, problem } = await onBook(form, checking ? '' : checked.warning);
+      if (warning) {
+        setChecked({ what: toCheck, warning });
+        answer = { text: `${warning.replace(/\.$/, '')}. Визит пока не записан. Нажмите ещё раз, чтобы записать всё равно.`, what: toCheck };
+      } else answer = { text: problem ?? '', what: '' };
+    } catch (err) {
+      answer = { text: (err as Error).message, what: '' };
+    }
+    flushSync(() => { setNote(answer); setSaving(false); });
+    button.current?.focus();
+  }
 
   /** What every field has in common. */
   const field = (name: string) => {
@@ -140,14 +203,14 @@ function Fields({ leadId, draft, onEdit }: { leadId: string; draft: BookingDraft
     return {
       onBlur: () => setLeft((all) => new Set(all).add(name)),
       'aria-invalid': wrong || undefined, 'aria-describedby': wrong ? `booking-${name}-error` : undefined,
-      className: `${INPUT} ${wrong ? 'border-error' : 'border-neutral-300'}`,
+      className: `${INPUT} ${isStill(name) ? 'bg-neutral-100' : 'bg-white'} ${wrong ? 'border-error' : 'border-neutral-300'}`,
     };
   };
   const error = (name: string) => left.has(name) && errors[name] && (
     <p id={`booking-${name}-error`} role="alert" className="mt-1 text-sm text-error">{errors[name]}</p>
   );
   const text = (name: keyof Typed) => ({
-    ...field(name), value: typed[name], autoComplete: 'off',
+    ...field(name), value: typed[name], autoComplete: 'off', readOnly: isStill(name),
     maxLength: name === 'date' || name === 'from' ? undefined : LIMITS[name],
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       const { value } = e.target;
@@ -157,68 +220,74 @@ function Fields({ leadId, draft, onEdit }: { leadId: string; draft: BookingDraft
   });
 
   return (
-    <form noValidate onSubmit={(e) => e.preventDefault()} className="space-y-3 pt-1">
-      {draft.problems.map((p) => <p key={p} role="alert" className="text-sm font-medium text-error">{p}</p>)}
+    <form noValidate onSubmit={submit} className="pt-1">
+      <fieldset disabled={saving} className="min-w-0 space-y-3">
+        {draft.problems.map((p) => <p key={p} role="alert" className="text-sm font-medium text-error">{p}</p>)}
 
-      <div><label className={LABEL}>Клиент<input required {...text('name')} /></label>{error('name')}</div>
-      <div><label className={LABEL}>Телефон<input type="tel" {...text('phone')} /></label>{error('phone')}</div>
-      <fieldset className="space-y-3">
-        <legend className="font-semibold">Адрес</legend>
-        <div><label className={LABEL}>Улица и дом<input required {...text('street')} /></label>{error('street')}</div>
-        <div className="grid grid-cols-2 gap-3">
-          <div><label className={LABEL}>Квартира<input {...text('apt')} /></label></div>
-          <div><label className={LABEL}>Город<input required {...text('city')} /></label>{error('city')}</div>
-          <div><label className={LABEL}>Штат<input required {...text('state')} /></label>{error('state')}</div>
-          <div><label className={LABEL}>Индекс<input required inputMode="numeric" {...text('zip')} /></label>{error('zip')}</div>
-        </div>
-      </fieldset>
-      <fieldset className="space-y-3">
-        <legend className="font-semibold">Когда</legend>
-        <div><label className={LABEL}>Дата<input type="date" required {...text('date')} /></label>{error('date')}</div>
-        <div className="grid grid-cols-2 gap-3">
-          <div><label className={LABEL}>Начало<input type="time" required {...text('from')} /></label>{error('from')}</div>
-          <div>
-            <label className={LABEL}>
-              Конец<input type="time" required {...field('to')} value={to} onChange={(e) => { onEdit(); setOwnTo(e.target.value); }} />
-            </label>
-            {error('to')}
+        {fixed && <p className="text-sm text-neutral-600">Клиент, адрес и работа уже отправлены в Jobber. Если нужно, поменяйте их там.</p>}
+        <div><label className={LABEL}>Клиент<input required {...text('name')} /></label>{error('name')}</div>
+        <div><label className={LABEL}>Телефон<input type="tel" {...text('phone')} /></label>{error('phone')}</div>
+        <fieldset className="space-y-3">
+          <legend className="font-semibold">Адрес</legend>
+          <div><label className={LABEL}>Улица и дом<input required {...text('street')} /></label>{error('street')}</div>
+          <div className="grid grid-cols-2 gap-3">
+            <div><label className={LABEL}>Квартира<input {...text('apt')} /></label></div>
+            <div><label className={LABEL}>Город<input required {...text('city')} /></label>{error('city')}</div>
+            <div><label className={LABEL}>Штат<input required {...text('state')} /></label>{error('state')}</div>
+            <div><label className={LABEL}>Индекс<input required inputMode="numeric" {...text('zip')} /></label>{error('zip')}</div>
           </div>
+        </fieldset>
+        <fieldset className="space-y-3">
+          <legend className="font-semibold">Когда</legend>
+          <div><label className={LABEL}>Дата<input type="date" required {...text('date')} /></label>{error('date')}</div>
+          <div className="grid grid-cols-2 gap-3">
+            <div><label className={LABEL}>Начало<input type="time" required {...text('from')} /></label>{error('from')}</div>
+            <div>
+              <label className={LABEL}>
+                Конец<input type="time" required {...field('to')} value={to} onChange={(e) => { onEdit(); setOwnTo(e.target.value); }} />
+              </label>
+              {error('to')}
+            </div>
+          </div>
+          {!problems.end && end.slice(0, 10) !== date && <p className="text-sm text-neutral-600">Закончится на следующий день.</p>}
+          {/* Always here: a screen reader announces only what changes inside. */}
+          <p role="status" className={`text-sm font-medium ${checking ? 'text-neutral-600' : 'text-error'}`}>
+            {checking ? 'Проверяю расписание…' : canCheck && checked.warning}
+          </p>
+        </fieldset>
+        <div><label className={LABEL}>Работа<input {...text('title')} /></label></div>
+        <div><label className={LABEL}>Заметки<textarea rows={3} {...text('notes')} /></label></div>
+        <div>
+          <label className={LABEL}>
+            Заявка
+            <select required disabled={fixed} {...field('requestId')} value={requestId ?? '?'} onChange={(e) => { onEdit(); setRequestId(e.target.value); }}>
+              {requestId === null && <option value="?" disabled>Выберите</option>}
+              <option value="">Новый клиент</option>
+              {requestId && !draft.requests.some((r) => r.id === requestId) && <option value={requestId}>Выбранная раньше</option>}
+              {draft.requests.map((r) => (
+                <option key={r.id} value={r.id}>{[r.name || 'Без имени', lastDigits(r.phones), when(r.createdAt), r.title].filter(Boolean).join(' · ')}</option>
+              ))}
+            </select>
+          </label>
+          {error('requestId')}
         </div>
-        {!problems.end && end.slice(0, 10) !== date && <p className="text-sm text-neutral-600">Закончится на следующий день.</p>}
-        {/* Always here: a screen reader announces only what changes inside. */}
-        <p role="status" className={`text-sm font-medium ${checking ? 'text-neutral-600' : 'text-error'}`}>
-          {checking ? 'Проверяю расписание…' : canCheck && checked.warning}
-        </p>
+        <div>
+          <label className={LABEL}>
+            Сообщение клиенту
+            <textarea
+              rows={3} {...field('message')} maxLength={LIMITS.message} value={form.message}
+              placeholder={ownMessage === null ? 'Появится, когда укажете дату и время' : ''}
+              onChange={(e) => { onEdit(); setOwnMessage(e.target.value); }}
+            />
+          </label>
+          {ownMessage === null && written.ru && <p className="mt-2 border-l-3 border-primary-600 pl-3 text-sm text-neutral-600"><b className="block text-[13px] text-primary-700">По-русски</b>{written.ru}</p>}
+          {ownMessage !== null && !ownMessage.trim() && <p className="mt-1 text-sm text-neutral-600">Пустое сообщение не отправится.</p>}
+        </div>
+        <p role="alert" className="text-sm font-medium text-error">{(!note.what || note.what === toCheck) && note.text}</p>
+        <button ref={button} className="btn btn-md w-full bg-primary-700 text-white disabled:opacity-50">
+          {saving ? 'Записываю в Jobber…' : lead.booking ? 'Продолжить' : 'Запланировать и подтвердить'}
+        </button>
       </fieldset>
-      <div><label className={LABEL}>Работа<input {...text('title')} /></label></div>
-      <div><label className={LABEL}>Заметки<textarea rows={3} {...text('notes')} /></label></div>
-      <div>
-        <label className={LABEL}>
-          Заявка
-          <select required {...field('requestId')} value={requestId ?? '?'} onChange={(e) => { onEdit(); setRequestId(e.target.value); }}>
-            {requestId === null && <option value="?" disabled>Выберите</option>}
-            <option value="">Новый клиент</option>
-            {draft.requests.map((r) => (
-              <option key={r.id} value={r.id}>{[r.name || 'Без имени', lastDigits(r.phones), when(r.createdAt), r.title].filter(Boolean).join(' · ')}</option>
-            ))}
-          </select>
-        </label>
-        {error('requestId')}
-      </div>
-      <div>
-        <label className={LABEL}>
-          Сообщение клиенту
-          <textarea
-            rows={3} {...field('message')} maxLength={LIMITS.message} value={form.message}
-            placeholder={ownMessage === null ? 'Появится, когда укажете дату и время' : ''}
-            onChange={(e) => { onEdit(); setOwnMessage(e.target.value); }}
-          />
-        </label>
-        {ownMessage === null && written.ru && <p className="mt-2 border-l-3 border-primary-600 pl-3 text-sm text-neutral-600"><b className="block text-[13px] text-primary-700">По-русски</b>{written.ru}</p>}
-        {ownMessage !== null && !ownMessage.trim() && <p className="mt-1 text-sm text-neutral-600">Пустое сообщение не отправится.</p>}
-      </div>
-      <button disabled aria-describedby="booking-soon" className="btn btn-md w-full bg-primary-700 text-white disabled:opacity-50">Запланировать и подтвердить</button>
-      <p id="booking-soon" className="text-sm text-neutral-600">Запись в Jobber появится в следующем обновлении.</p>
     </form>
   );
 }

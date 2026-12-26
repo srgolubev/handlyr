@@ -26,14 +26,17 @@ const file = jsonFile<Tokens>('jobber-tokens.json', noTokens);
 
 export const jobberReady = async () => hasKeys() && (await file.read()).refresh !== '';
 
-/** The message is for the owner, in Russian. `status` is Jobber's answer, 0 when there was none. */
+/**
+ * The message is for the owner, in Russian. `status` is Jobber's answer, 0 when there was none.
+ * `unknown` means the request left and may have been carried out. Without it, it surely wasn't.
+ */
 export class JobberError extends Error {
-  constructor(message: string, readonly status = 0, readonly oauthError = '') {
+  constructor(message: string, readonly status = 0, readonly oauthError = '', readonly unknown = false) {
     super(message);
   }
 }
 
-const silent = () => new JobberError('Jobber не отвечает. Попробуйте ещё раз');
+const silent = (unknown = false) => new JobberError('Jobber не отвечает. Попробуйте ещё раз', 0, '', unknown);
 
 // --- Sign-in (OAuth 2.0 authorization code with PKCE) ---
 
@@ -85,7 +88,7 @@ async function send(url: string, init: RequestInit): Promise<Response> {
   try {
     return await fetch(url, { ...init, cache: 'no-store', redirect: 'error' });
   } catch {
-    throw silent();
+    throw silent(url === API);
   }
 }
 
@@ -147,7 +150,10 @@ interface Answer {
   errors?: { extensions?: { code?: string } }[];
 }
 
-/** Runs a query or mutation. `timeout` covers the whole call, sign-in refresh included. */
+/**
+ * Runs a query or mutation. `timeout` covers the whole call, sign-in refresh included.
+ * Only a 401 is repeated: that request was refused.
+ */
 export async function jobber<T>(query: string, variables: object = {}, timeout = 15_000): Promise<T> {
   try {
     return await call<T>(query, variables, timeout);
@@ -175,15 +181,17 @@ async function call<T>(query: string, variables: object, timeout: number): Promi
   if (res.status === 401) res = await request(await within(accessToken(token), signal));
 
   const answer: Answer | null = await res.json().catch(() => null);
-  if (signal.aborted) throw silent();
+  if (res.ok && !answer?.data && !answer?.errors?.length) throw silent(true);
 
-  const fail = (message: string, status = res.status): never => {
-    throw new JobberError(message, status);
+  // With "data" next to its errors a request was run, at least in part. A 5xx may come from a proxy in between.
+  const ran = res.status >= 500 || (res.ok && answer?.data !== undefined);
+  const fail = (message: string, status = res.status, unknown = false): never => {
+    throw new JobberError(message, status, '', unknown);
   };
   const busy = 'Jobber просит подождать. Попробуйте через минуту';
   if (res.status === 429 || answer?.errors?.some((e) => e.extensions?.code === 'THROTTLED')) fail(busy, 429);
   if (res.status === 401) fail('Jobber не принял вход. Войдите в Jobber заново');
-  if (!res.ok || answer?.errors?.length || !answer?.data) fail(res.ok ? 'Jobber вернул ошибку' : `Jobber вернул ошибку ${res.status}`);
+  if (!res.ok || answer?.errors?.length || !answer?.data) fail(res.ok ? 'Jobber вернул ошибку' : `Jobber вернул ошибку ${res.status}`, res.status, ran);
 
   const data = answer!.data!;
   const refused = Object.values(data).flatMap((field) => (field as { userErrors?: { message: string }[] } | null)?.userErrors ?? []);

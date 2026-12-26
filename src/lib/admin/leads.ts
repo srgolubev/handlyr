@@ -1,6 +1,7 @@
 // Thumbtack leads, shared by the admin page and the API.
 // Event format: the "webhooks" section of https://api.thumbtack.com/docs/thumbtack_api_latest.json
 
+import type { BookingForm } from './bookingForm';
 import type { ProfileId } from './rules';
 
 /** Staging is Thumbtack's sandbox. */
@@ -63,10 +64,14 @@ export interface Auto {
 
 /** A visit scheduled in Jobber from here. Finished once it has a `visitId`. */
 export interface Booking {
+  /** When the first attempt began. */
   at: string;
+  /** What the owner last pressed the button with. */
+  form?: BookingForm;
   /** The step that was started and has no answer yet. */
   pending?: 'client' | 'property' | 'job' | 'visit';
   clientId?: string;
+  /** What `propertyId` stands for. */
   address?: string;
   propertyId?: string;
   jobId?: string;
@@ -117,6 +122,16 @@ export interface Lead {
 
 /** Whether a visit can still be scheduled in Jobber. */
 export const isBookable = (l: Lead) => (l.status === 'open' || l.status === 'booked') && !l.booking?.visitId;
+
+/** What the owner should know about the confirmation of a scheduled visit. Empty when it's fine. */
+export function confirmationProblem(l: Lead): string {
+  const { visitId, form, message } = l.booking ?? {};
+  if (!visitId || !form?.message || message === 'sent') return '';
+  const ours = l.messages.filter((m) => m.from === 'business');
+  // It may turn up in the chat later.
+  if (message) return ours.some((m) => m.text === form.message) ? '' : 'Не знаю, дошло ли подтверждение. Проверьте чат Thumbtack.';
+  return ours.some((m) => m.sentAt > (l.statusAt ?? l.booking!.at)) ? '' : 'Подтверждение клиенту не отправлено. Напишите ему в чате.';
+}
 
 /** The status in Thumbtack's words. The customer may see it in their chat too. */
 export function thumbtackStatus(l: Lead): string {

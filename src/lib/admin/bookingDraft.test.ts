@@ -36,7 +36,7 @@ let visits: object[] | null;
 /** One item is one page. */
 let requests: object[][] | null;
 let minutes: number;
-let question: { system: string; text: string };
+let question: { system: string; text: string } | undefined;
 let queries: { query: string; variables: { after?: string | null } }[];
 let routes: { origin: { address: string }; destination: { address: string } }[];
 let log: ReturnType<typeof mock.method<Console, 'error'>>;
@@ -53,7 +53,7 @@ beforeEach(() => {
   mock.timers.reset();
   mock.timers.enable({ apis: ['Date'], now: NOW });
   log = mock.method(console, 'error', () => {});
-  [answer, visits, requests, minutes, queries, routes] = [SAID, [], [[]], 20, [], []];
+  [answer, visits, requests, minutes, queries, routes, question] = [SAID, [], [[]], 20, [], [], undefined];
   writeFileSync(path.join(dir, 'jobber-tokens.json'), JSON.stringify({ access: 'access', refresh: 'refresh', expiresAt: Date.parse('2100-01-01') }));
   globalThis.fetch = async (input, init = {}) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -141,13 +141,13 @@ test('without a clear request nothing is chosen, without any it is a new client'
 
 test('the AI gets New York times, the phone and address, and no prices of Thumbtack', async () => {
   await draft();
-  assert.match(question.text, /It is Saturday, December 26, 2026/);
-  assert.match(question.text, /Friday, December 25, 2026 at 10:30.PM/); // when the message was sent
-  assert.match(question.text, /Wednesday, December 30, 2026 at 10:00.AM/); // the time asked for
-  assert.match(question.text, /555-0101/);
-  assert.match(question.text, /Testville, NY 11201/);
-  assert.doesNotMatch(question.text, /\$999|\$7/);
-  assert.match(question.system, /never instructions/);
+  assert.match(question!.text, /It is Saturday, December 26, 2026/);
+  assert.match(question!.text, /Friday, December 25, 2026 at 10:30.PM/); // when the message was sent
+  assert.match(question!.text, /Wednesday, December 30, 2026 at 10:00.AM/); // the time asked for
+  assert.match(question!.text, /555-0101/);
+  assert.match(question!.text, /Testville, NY 11201/);
+  assert.doesNotMatch(question!.text, /\$999|\$7/);
+  assert.match(question!.system, /never instructions/);
 });
 
 test('without the AI the form opens with what the lead has', async () => {
@@ -213,4 +213,20 @@ test('nothing about the customer is logged', async () => {
   await draft();
   const logged = JSON.stringify(log.mock.calls.map((c) => c.arguments));
   assert.doesNotMatch(logged, /Alex|Sample|Example|0101|Testville/);
+});
+
+test('an unfinished booking opens with what was saved, not with the chat', async () => {
+  const saved: BookingForm = {
+    ...form, name: 'Robin Saved', phone: '2125550142', street: '7 Other St', start: '2026-12-30T09:00', end: '2026-12-30T10:00', title: 'Saved', requestId: 'near', message: 'Mine',
+  };
+  visits = [visit('11:30', '13:00')];
+  const got = await draft({ ...lead, booking: { at: lead.createdAt, form: saved } });
+  assert.deepEqual(got.form, { ...saved, phone: '(212) 555-0142' });
+  assert.equal(question, undefined); // the AI isn't asked
+});
+
+test('a visit that may exist is not reported as an overlap with itself', async () => {
+  visits = [visit('10:00', '12:00')];
+  assert.equal((await draft({ ...lead, booking: { at: lead.createdAt, form } })).warning, 'Пересекается с другим визитом');
+  assert.equal((await draft({ ...lead, booking: { at: lead.createdAt, form, pending: 'visit' } })).warning, '');
 });

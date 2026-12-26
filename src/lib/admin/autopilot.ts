@@ -60,7 +60,7 @@ export async function planReply(env: TtEnv, event: LeadEvent): Promise<boolean> 
   if (!since) return false;
   await editLead(ENV, event.lead.id, (l) => {
     // Once per lead: Thumbtack may repeat events. Never for leads from before the switch.
-    if (l.auto || l.status !== 'open' || l.createdAt < since || Date.now() - Date.parse(l.createdAt) > LATEST_REPLY) return l;
+    if (l.auto || l.booking || l.status !== 'open' || l.createdAt < since || Date.now() - Date.parse(l.createdAt) > LATEST_REPLY) return l;
     return { ...l, auto: { replies: 0, followUps: 0, seen: [], sent: [], replyAt: iso(Date.now()), log: [] } };
   });
   return true;
@@ -85,6 +85,7 @@ async function permission(lead: Lead): Promise<Rules | string> {
 /** Why nothing may be sent into this chat any more, or an empty string. */
 function obstacle(lead: Lead): string {
   if (lead.status !== 'open') return 'Заявка уже не в работе.';
+  if (lead.booking) return 'Заявка записывается в Jobber.';
   if (lead.slotBooked) return 'Клиент сам записался на время. Подтвердите его.';
   if (lead.answeredAt) return 'Вы уже ответили.';
   if (lead.messages.some((m) => m.from === 'business' && !isAutoSent(lead, m))) return 'В чате уже ответили вы или другой сервис.';

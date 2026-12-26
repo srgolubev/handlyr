@@ -98,7 +98,7 @@ const SHORT: Record<string, string> = {
   terrace: 'ter', highway: 'hwy', square: 'sq', north: 'n', south: 's', east: 'e', west: 'w',
 };
 /** A street to compare: "5 East Example Street" and "5 E. Example St" are the same. */
-const plainStreet = (street: string) =>
+export const plainStreet = (street: string) =>
   street.toLowerCase().replace(/[.,]/g, ' ').trim().split(/\s+/).map((word) => SHORT[word] ?? word).join(' ');
 
 /** The address from the chat, completed from the lead when they don't contradict each other. */
@@ -112,10 +112,12 @@ function mergePlaces(said: Place, known: Place): Place {
 
 const NOTHING: Extracted = { name: '', phone: '', street: '', apt: '', city: '', state: '', zip: '', start: '', title: '', notes: '' };
 
+/** The form for a lead. An unfinished booking opens as it was saved. */
 export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingDraft> {
+  const saved = lead.booking?.form;
   const problems: string[] = [];
   const [said, requests, { duration }] = await Promise.all([
-    extractBooking(lead, model).catch((e) => {
+    saved ? NOTHING : extractBooking(lead, model).catch((e) => {
       if (!(e instanceof AiError)) throw e;
       problems.push(`ИИ не заполнил форму: ${e.message}.`);
       return NOTHING;
@@ -128,6 +130,12 @@ export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingD
     readSchedule(),
   ]);
   const { list, chosen } = matchRequests(lead, requests ?? []);
+  if (saved) {
+    const form = { ...saved, phone: formatPhone(saved.phone) };
+    // A visit without an answer may be in the calendar already, and would overlap with itself.
+    const warning = lead.booking?.pending === 'visit' ? '' : await checkTime(form);
+    return { form, requests: list, warning, problems, duration };
+  }
   // Without any request it's a new client. Otherwise, or when they are unknown, the owner says so.
   const requestId = chosen || (requests?.length === 0 ? '' : null);
   const name = said.name || nameOf(lead);
