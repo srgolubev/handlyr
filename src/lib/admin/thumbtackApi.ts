@@ -182,9 +182,11 @@ async function api(env: TtEnv, method: string, path: string, body?: unknown): Pr
   const problem = await res.json().catch(() => ({}));
   console.error(`Thumbtack API ${method} ${path.replace(/\d{6,}/g, '…')}: ${res.status} ${String(problem.title ?? '').slice(0, 100)}`);
   throw new ThumbtackError(
-    res.status === 403 || res.status === 404 ? 'Thumbtack не нашёл эту запись или не дал к ней доступ'
-      : res.status === 429 ? 'Слишком много запросов к Thumbtack. Подождите минуту'
-        : `Thumbtack вернул ошибку ${res.status}`,
+    // The token is fresh here, so it lacks a permission added after the last sign-in.
+    res.status === 401 ? 'У входа в Thumbtack нет на это права. Нажмите внизу страницы «Войти заново»'
+      : res.status === 403 || res.status === 404 ? 'Thumbtack не нашёл эту запись или не дал к ней доступ'
+        : res.status === 429 ? 'Слишком много запросов к Thumbtack. Подождите минуту'
+          : `Thumbtack вернул ошибку ${res.status}`,
     res.status,
   );
 }
