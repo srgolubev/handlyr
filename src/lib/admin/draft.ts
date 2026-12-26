@@ -97,7 +97,7 @@ const DECISION = {
 
 const TASKS = {
   reply: 'Answer this customer.',
-  followup: 'The customer has not answered your last message for a while. Write one short friendly reminder of 1-2 sentences that makes it easy to answer. Don\'t repeat your last message, don\'t press, don\'t offer discounts. Keep silent if the customer said they would write later, or if the next step is the owner\'s. Don\'t name a visit time.',
+  followup: 'The customer has not answered your last message for a while. Write one short friendly reminder of 1-2 sentences that makes it easy to answer. Don\'t repeat your last message, don\'t press, don\'t offer discounts. Keep silent if the customer said they would write later, or if the next step is the owner\'s. Don\'t name a visit time or mention any other day or time.',
 };
 
 const LONGEST = 1200;

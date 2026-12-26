@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -23,7 +23,7 @@ test('wrong values are rejected', () => {
     { late: { from: -1, to: 1140 } }, { late: { from: 540, to: 1441 } }, { early: null }, { early: { from: '600', to: 1080 } },
     { nearbyZips: ['1137'] }, { nearbyZips: ['11375-1234'] }, { nearbyZips: Array(51).fill('11375') }, { nearbyZips: '11375' },
     { duration: 29 }, { duration: 721 }, { horizonDays: 0 }, { horizonDays: 61 },
-    { parking: -1 }, { unknownTravel: 1441 }, { notice: 1.5 }, { notice: null },
+    { parking: -1 }, { unknownTravel: 1441 }, { notice: 1.5 }, { notice: null }, { autoOffers: 'yes' },
   ];
   for (const part of wrong) assert.equal(parseSchedule({ ...DEFAULT_SCHEDULE, ...part }), null, JSON.stringify(part));
   assert.equal(parseSchedule(null), null);
@@ -31,7 +31,15 @@ test('wrong values are rejected', () => {
 
 test('saved settings are read back; without a file the defaults apply', async () => {
   assert.deepEqual(await store.readSchedule(), DEFAULT_SCHEDULE);
-  const next = { ...DEFAULT_SCHEDULE, parking: 20, nearbyZips: [] };
+  const next = { ...DEFAULT_SCHEDULE, parking: 20, nearbyZips: [], autoOffers: true };
   assert.deepEqual(await store.saveSchedule(next), next);
   assert.deepEqual(await store.readSchedule(), next);
+});
+
+test('offers in automatic replies are off until switched on', async () => {
+  assert.equal(DEFAULT_SCHEDULE.autoOffers, false);
+  const { autoOffers, ...old } = DEFAULT_SCHEDULE;
+  assert.deepEqual(parseSchedule(old), { ...old, autoOffers });
+  writeFileSync(path.join(dir, 'schedule.json'), JSON.stringify({ ...old, parking: 20 }));
+  assert.deepEqual(await store.readSchedule(), { ...old, parking: 20, autoOffers: false });
 });

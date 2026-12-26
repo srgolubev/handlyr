@@ -21,6 +21,8 @@ export interface Schedule {
   notice: number;
   /** Days from today to the latest offer. */
   horizonDays: number;
+  /** Whether automatic replies offer times too, not only drafts and trial mode. */
+  autoOffers: boolean;
 }
 
 export const DEFAULT_SCHEDULE: Schedule = {
@@ -33,6 +35,7 @@ export const DEFAULT_SCHEDULE: Schedule = {
   duration: 120,
   notice: 180,
   horizonDays: 14,
+  autoOffers: false,
 };
 
 const DAY = 24 * 60;
@@ -54,10 +57,10 @@ export function parseSchedule(v: unknown): Schedule | null {
   const early = parseHours(raw.early);
   const nearby = parseHours(raw.nearby);
   const late = parseHours(raw.late);
-  const { nearbyZips, parking, unknownTravel, duration, notice, horizonDays } = raw;
+  const { nearbyZips, parking, unknownTravel, duration, notice, horizonDays, autoOffers = false } = raw;
   if (!early || !nearby || !late) return null;
   if (!Array.isArray(nearbyZips) || nearbyZips.length > MAX_ZIPS || !nearbyZips.every((z) => typeof z === 'string' && /^\d{5}$/.test(z))) return null;
   if (!whole(parking, 0, DAY) || !whole(unknownTravel, 0, DAY) || !whole(notice, 0, DAY)) return null;
-  if (!whole(duration, 30, 720) || !whole(horizonDays, 1, 60)) return null;
-  return { early, nearby, late, nearbyZips, parking, unknownTravel, duration, notice, horizonDays };
+  if (!whole(duration, 30, 720) || !whole(horizonDays, 1, 60) || typeof autoOffers !== 'boolean') return null;
+  return { early, nearby, late, nearbyZips, parking, unknownTravel, duration, notice, horizonDays, autoOffers };
 }

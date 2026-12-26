@@ -6,6 +6,7 @@ import { after, before, beforeEach, mock, test } from 'node:test';
 import type { Lead } from './leads';
 import { DEFAULT_MODEL } from './aiModels';
 import { emptyRules } from './rules';
+import { DEFAULT_SCHEDULE } from './schedule';
 import type { Slot } from './slots';
 
 // Free times from Jobber to the customer, with fake Jobber, Thumbtack and Claude.
@@ -19,10 +20,12 @@ Object.assign(process.env, {
 let runAutopilot: typeof import('./autopilot').runAutopilot;
 let tryFirstReply: typeof import('./trial').tryFirstReply;
 let draftReply: typeof import('./draft').draftReply;
+let sendMessage: typeof import('./thumbtackApi').sendMessage;
 before(async () => {
   ({ runAutopilot } = await import('./autopilot'));
   ({ tryFirstReply } = await import('./trial'));
   ({ draftReply } = await import('./draft'));
+  ({ sendMessage } = await import('./thumbtackApi'));
 });
 after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -31,6 +34,7 @@ const FLAW = 'ИИ назвал время, которого нет среди �
 const NOW = Date.parse('2026-12-26T12:00:00-05:00');
 const file = (name: string) => path.join(dir, name);
 const save = (name: string, value: object) => writeFileSync(file(name), JSON.stringify(value));
+const switchOffers = (autoOffers: boolean) => save('schedule.json', { ...DEFAULT_SCHEDULE, autoOffers });
 const savedLead = (): Lead => JSON.parse(readFileSync(file('thumbtack.json'), 'utf8')).leads[0];
 
 type Answer = { reply: string; russian: string; offers: string[]; job_clear: boolean; finished?: boolean };
@@ -60,6 +64,7 @@ beforeEach(() => {
   const tokens = { access: 'access', refresh: 'refresh', expiresAt: Date.parse('2100-01-01') };
   save('jobber-tokens.json', tokens);
   save('thumbtack-tokens.json', tokens);
+  switchOffers(true);
   save('reply-settings.json', { handlyr: { current: { ...emptyRules(), how: 'Be kind.' }, autoSince: '2026-12-01T00:00:00.000Z', trial: true } });
   const lead: Lead = {
     id: '1', business: 'Handlyr', name: 'Sample Person', phone: '', category: 'Shelves', description: 'Two shelves', address: '11201', details: [], times: [],
@@ -166,7 +171,7 @@ test('a reminder never offers a time', async () => {
   answer = PLAIN;
   await runAutopilot();
   assert.deepEqual(steps, ['messages', 'ai', 'messages', 'send']);
-  assert.match(question.text, /Don't name a visit time\./);
+  assert.match(question.text, /Don't name a visit time or mention any other day or time\./);
   assert.doesNotMatch(question.system + question.text, /free_times/);
   reminder();
   answer = OFFER;
@@ -192,7 +197,29 @@ test('with Jobber down replies work as before', async () => {
   assert.doesNotMatch(question.system + question.text, /free_times/);
 });
 
+test('with the switch off automatic replies don\'t read the calendar', async () => {
+  switchOffers(false);
+  answer = PLAIN;
+  await runAutopilot();
+  assert.deepEqual(steps, ['messages', 'ai', 'messages', 'send']);
+  assert.doesNotMatch(question.system + question.text, /free_times/);
+  assert.match(question.system, /While you ask about the job, don't mention a day or time/);
+});
+
+test('switching offers off while the AI writes stops the lead', async () => {
+  onCalendar = () => { if (steps.includes('ai')) switchOffers(false); };
+  await runAutopilot();
+  assert.deepEqual(sent, []);
+  assert.equal(savedLead().auto?.log.at(-1)?.note, 'Предложения времени в автоответах выключены, ответ не отправлен.');
+});
+
+test('a message with a literal {times} is never sent', async () => {
+  await assert.rejects(sendMessage('production', '1', 'I can come {times}.'), { message: 'В тексте осталась пометка {times}. Впишите время или удалите её.' });
+  assert.deepEqual([sent, steps], [[], []]);
+});
+
 test('trial mode reads the calendar once and sends nothing', async () => {
+  switchOffers(false); // Only for automatic replies.
   await tryFirstReply('production', '1');
   assert.deepEqual(steps, ['jobber', 'ai']);
   assert.deepEqual([savedLead().trial?.reply, savedLead().trial?.russian], [SENT, SENT_RU]);

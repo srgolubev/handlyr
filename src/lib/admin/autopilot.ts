@@ -8,6 +8,7 @@ import { editLead, readLeads } from './leadStore';
 import { isAutoSent, mergeMessages, stopAuto, type Auto, type Lead, type LeadEvent, type TtEnv } from './leads';
 import { takenFlaw } from './offer';
 import { isReady, profileOf, rulesFor, type Rules } from './rules';
+import { readSchedule } from './scheduleStore';
 import { readSettings } from './settingsStore';
 import { fetchMessages, sendMessage, ThumbtackError } from './thumbtackApi';
 
@@ -90,6 +91,9 @@ function obstacle(lead: Lead): string {
   return '';
 }
 
+/** The owner's switch for times in automatic replies. Off when it can't be read: a reply works without them. */
+const mayOffer = () => readSchedule().then((s) => s.autoOffers, () => false);
+
 const fromCustomer = (l: Lead) => l.messages.filter((m) => m.from === 'customer').map((m) => m.id);
 
 /** The lead with the conversation as it is in Thumbtack now. */
@@ -127,7 +131,7 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
   if (kind === 'reply' && lead.auto.replies >= MAX_REPLIES) return void (await stop(id, 'ИИ уже ответил два раза. Дальше отвечайте сами.'));
   if ((await sentToday()) >= DAY_LIMIT) return void (await stop(id, `За сутки ушло ${DAY_LIMIT} автоматических сообщений. Проверьте чаты.`));
 
-  const slots = kind === 'reply' ? await freeTimes(lead) : null;
+  const slots = kind === 'reply' && (await mayOffer()) ? await freeTimes(lead) : null;
   const { reply, russian, offers, finished, reason } = await decide(lead, rules, await unattendedModel(), kind, slots);
   if (!reply) return void (await stop(id, reason));
 
@@ -144,6 +148,7 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
   if (taken) return void (await stop(id, taken));
   const still = await permission(latest);
   if (typeof still === 'string') return void (await stop(id, still));
+  if (offers.length && !(await mayOffer())) return void (await stop(id, 'Предложения времени в автоответах выключены, ответ не отправлен.'));
 
   // Written down first: after a crash it must not go out a second time.
   let mine = false;

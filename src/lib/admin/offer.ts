@@ -123,20 +123,41 @@ export function customerWords(lead: Lead): string {
 // --- Checking a reply ---
 
 const VISIT = /\b(?:come|stop|swing|drop|visit|free|available|(?:can|could|shall|should) (?:I|we))\b/i;
-const DEADLINE = /\bdeadline\b|\b(?:done|need\w*|finish\w*|complete\w*|ready)\b.*\b(?:by|before)\b/i;
+/** Before the day: when the work is needed or something arrives, in a question or as the customer's own deadline. */
+const NEEDED = /\b(?:deadline|done|need\w*|finish\w*|complete\w*|ready|arriv\w*|deliver\w*)\b/i;
+const THEIR_DEADLINE = /\byou\b.*\b(?:hop\w+|need\w*|want\w*|like|looking)\b.*\b(?:by|before)(?: \w+)? $/i;
+/** Turns such a sentence into an offer. */
+const OUR_VISIT = /\b(?:come|stop|swing|drop|visit|free|available|how about|let's|would (?!you)|(?:me|us) to|(?:can|could|shall|should) (?:I|we)|(?:I|we)(?:'ll| will| can))\b/i;
 const ANSWERING = /\b(?:send|share|photos?|pictures?|reply|answer|get back|let you know|I'll confirm)\b/i;
-const CONFIRMING = /\b(?:let me|I'll|I will|I (?:still )?(?:need|have) to)(?: \w+)? (?:confirm|check)(?:\b[^.!?]*\b(?:schedule|calendar|availability|shortly|soon)\b|(?: it| that| this)?(?: first)?[.,!])/i;
+const CONFIRMING = new RegExp([
+  String.raw`\b(?:let me|I'll|I will|I (?:still )?(?:need|have) to)(?: need to| \w+)? (?:confirm|check)(?:\b[^.!?]*\b(?:schedule|calendar|availability|shortly|soon)\b|(?: it| that| this)?(?: first)?[.,!])`,
+  String.raw`\bI(?:'ll| will) (?:be in touch\b[^.!?]* to confirm|get (?:it|that|this) confirmed)\b`,
+].join('|'), 'i');
 const OPEN = new RegExp([
-  String.raw`\b(?:I can (?:come|stop by|be there)|(?:I'm|I am) (?:\w+ )?(?:free|available))\b.*\b(?:any ?time|whenever|all (?:day|week)|this week|now|right away|in the (?:morning|afternoon|evening)|in (?:an?|\w+) (?:hours?|minutes?))\b`,
+  String.raw`\b(?:I (?:can|should be able to) (?:come|stop by|be there)|(?:I'm|I am) (?:\w+ )?(?:free|available)|I have (?:\w+ )?availability)\b.*\b(?:any ?time|whenever|all (?:day|week)|this (?:week|morning|afternoon|evening)|now|right away|in the (?:morning|afternoon|evening)|in (?:an?|\w+) (?:hours?|minutes?))\b`,
   String.raw`\{times\},? (?:or|and) (?:later|earlier|sooner|after|before|any|whenever)`,
 ].join('|'), 'i');
+/** With the customer's own day or time these say that it's free. */
+const FREE = /\bI can (?:come|stop by|be there)\b|\b(?:I'm|I am|is) (?:\w+ )?(?:free|available|open)\b|\bworks for me\b/i;
 const CLAIM = new RegExp([
-  String.raw`\b(?:you're|you are|it's|it is)(?: (?:all|now|already))* (?:booked|scheduled|set for|on (?:the|my) (?:schedule|calendar))\b`,
-  String.raw`(?:\b(?:is|are|been)|'s|'re)(?: (?:all|now|already))* confirmed\b`, String.raw`\blocked in\b`, String.raw`\breserved\b`,
-  String.raw`\bI(?:'ve| have)(?: just)? (?:booked|scheduled) you\b`,
-  String.raw`(?<!\b(?:can|could) )\bsee you (?:then|there|soon|on|at|this|next|today|tonight|tomorrow|\{times\}|${WEEKDAY})`,
+  String.raw`\b(?:you're|you are|it's|it is)(?: (?:all|now|already))* (?:booked|set for|on (?:the|my) (?:schedule|calendar))\b`,
+  String.raw`(?:\b(?:is|are|been)|'s|'re)(?: (?:all|now|already))* (?:confirmed|scheduled)\b`, String.raw`\bappointment\b.* is (?:all )?set\b`,
+  String.raw`^(?:\w+, )?(?:confirmed|booked)\b`, String.raw`\blocked in\b`, String.raw`\breserved\b`,
+  String.raw`\bI(?:'ve| have)(?: just)? (?:booked|scheduled) you\b`, String.raw`\{times\} (?:is yours|it is(?=[.!,]|$))`,
 ].join('|'), 'i');
-const NOT_CLAIM = /\b(?:once|after|when|until|if|I'll|let me)\b|\?$/i;
+const NOT_YET = /\b(?:once|after|when|until|if|I'll|let me)\b/i;
+/** A promise to come, whatever stands before it. */
+const SEE_YOU = new RegExp(String.raw`(?<!\b(?:can|could) )\bsee you (?:then|there|soon|on|at|this|next|today|tonight|tomorrow|\{times\}|${WEEKDAY})|\bI(?:'ll| will) be there\b`, 'i');
+
+function claimsBooked(sentence: string): boolean {
+  const claim = CLAIM.exec(sentence);
+  return !sentence.endsWith('?') && (SEE_YOU.test(sentence) || (claim !== null && !NOT_YET.test(sentence.slice(0, claim.index))));
+}
+
+function asksWhenNeeded(sentence: string): boolean {
+  const before = sentence.slice(0, Math.max(0, Math.min(...[DAY, CLOCK].map((r) => sentence.search(r)).filter((at) => at >= 0))));
+  return !OUR_VISIT.test(sentence) && (sentence.endsWith('?') ? NEEDED.test(before) : THEIR_DEADLINE.test(before));
+}
 
 export interface Written {
   reply: string;
@@ -163,11 +184,14 @@ export function timeFlaws({ reply, russian, offers, auto }: Written, slots: Slot
     const today = nyDate(Date.now());
     for (const sentence of sentences) {
       if (OPEN.test(sentence)) wrong = true;
-      if (sentence.endsWith('?') && DEADLINE.test(sentence) && !VISIT.test(sentence)) continue;
+      if (asksWhenNeeded(sentence)) continue;
       const answering = ANSWERING.test(sentence) && !VISIT.test(sentence);
       const days = daysIn(sentence).filter((d) => !(answering && d === today));
       const clocks = clocksIn(sentence);
-      if (days.length + clocks.length > 0) named = true;
+      if (days.length + clocks.length > 0) {
+        named = true;
+        if (auto && FREE.test(sentence)) wrong = true;
+      }
       if (days.some((d) => !saidDays.includes(d)) || clocks.some((c) => !c.some((m) => saidClocks.includes(m)))) wrong = true;
     }
   }
@@ -176,6 +200,6 @@ export function timeFlaws({ reply, russian, offers, auto }: Written, slots: Slot
   return [
     wrong && WRONG_TIME,
     auto && offered && !auto.clear && UNCLEAR_JOB,
-    sentences.some((s) => CLAIM.test(s) && !NOT_CLAIM.test(s)) && BOOKED,
+    sentences.some(claimsBooked) && BOOKED,
   ].filter((f) => typeof f === 'string');
 }

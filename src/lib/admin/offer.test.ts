@@ -73,7 +73,9 @@ test('questions about the job are left alone', () => {
     'If the job takes less than an hour, I charge $85 flat.', 'My rate is $69 per hour with a 2-hour minimum ($138).', 'It takes about 30 minutes after 2 hours of drying.',
     'It dries after 2 or 3 hours.', 'Is it at 5 Example St?', 'Is it on the 2nd floor?', 'Is it 1/2 or 3/4 plywood?', 'Is the wall in direct sun?', 'I see you need two shelves.',
     'Could you send a photo today?', 'I\'ll get back to you today.', 'Good morning! Do mornings or afternoons suit you?', 'I\'ll confirm it shortly.', 'It\'s not confirmed yet.',
-    'May I look at 2 photos?',
+    'May I look at 2 photos?', 'Do you need this done today, or is your schedule flexible?', 'When do you need this done, this week or next week?',
+    'Is this something you need today?', 'I see you\'re hoping to have this done by Friday. What size is the TV?', 'Will the dresser arrive tomorrow or is it already there?',
+    'Just checking in. Do you still need the TV mounted on Monday?', 'I\'ll get that confirmed for you shortly.', 'I have some availability. What size is the TV?',
   ]) for (const slots of [FREE, null]) {
     ok(text, { slots });
     ok(text, { slots, auto: null });
@@ -89,12 +91,14 @@ test('a visit is never settled', () => {
   assert.deepEqual(flaws('Your slot is reserved: Tuesday at 10 AM.', { customer }), [TIME, BOOKED]);
   for (const text of [
     'You\'re booked!', 'Great, you’re all set for the visit.', 'It\'s booked.', 'Your visit is confirmed.', 'You\'re locked in.', 'I\'ve scheduled you.', 'You\'re on the schedule.',
-    'See you then!', 'See you soon.', 'Your spot is reserved.',
+    'See you then!', 'See you soon.', 'Your spot is reserved.', 'You\'re booked, I\'ll see you then!', 'It\'s booked, and I\'ll bring all the tools.',
+    'Your visit is confirmed, let me know if anything changes.', 'The visit is scheduled.', 'Your visit has been scheduled.', 'Your appointment is set.',
+    'Confirmed!', 'Great, booked!', 'I\'ll be there.',
   ]) {
     bad(text, {}, BOOKED);
     bad(text, { slots: null, auto: null }, BOOKED);
   }
-  bad('See you {times}.', {}, BOOKED);
+  for (const text of ['See you {times}.', 'I\'ll see you {times}.', '{times} is yours.', '{times} it is!', 'Great, {times} it is.']) bad(text, {}, BOOKED);
   ok('I\'ll message you once it\'s confirmed.');
 });
 
@@ -104,7 +108,9 @@ test('days and times that nobody offered are refused', () => {
     '{times} or any time after', 'I can come in the morning.', 'I\'m free all week.', 'I\'m available any time.', 'I can come right now.', 'I can come by in two hours.',
     'Tomorrow is fine.', 'Tonight?', 'Next week works.', 'How about the weekend?', 'I can come December 31.', 'I can come 12/31.', 'I can come the 31st.', 'Is Thurs OK?',
     'Would 3 PM work?', 'Would 3:30 work?', 'How about noon?', '3 o’clock?', 'I can come at 3.', 'I can come after 3 if you like.', 'I can come today.',
-    'Can I stop by Friday?', 'Do you need me to come by Friday?',
+    'I have some availability this week.', 'I should be able to come this afternoon.', 'I can come this evening.', 'I\'m free this morning.',
+    'Would Monday work, or do you need it sooner?', 'Do you need this done today, or would Monday work?', 'Do you need me to do it Monday?', 'You\'ll have it done by Friday.',
+    'I can have it done by Friday if you need.', 'Can I stop by Friday?', 'Do you need me to come by Friday?',
   ]) {
     bad(text);
     bad(text, { auto: null });
@@ -116,10 +122,15 @@ test('the customer\'s own time needs confirming', () => {
   bad('I\'m free Monday at 3 PM.', { customer: 'Monday at 3 PM?' });
   bad('I can come at 5 PM.', { customer: 'I get home at 5 PM' });
   bad('I can come Tuesday at 3 PM.', { customer: 'Tuesday is good. My kid gets home at 3pm' });
-  for (const end of ['Let me confirm my schedule first.', 'I\'ll confirm it shortly.', 'I’ll confirm shortly.', 'Let me check my schedule.', 'I\'ll confirm the exact time soon.']) {
+  for (const end of ['Let me confirm my schedule first.', 'I\'ll confirm it shortly.', 'I’ll confirm shortly.', 'Let me check my schedule.', 'I\'ll confirm the exact time soon.',
+    'I\'ll be in touch shortly to confirm.', 'I\'ll get that confirmed.', 'I\'ll need to confirm.', 'I\'ll need to confirm my schedule.']) {
     ok(`Got it, Monday at 3 PM. ${end}`, { customer: 'monday at 3pm?' });
     bad(`Got it, Monday at 4 PM. ${end}`, { customer: 'monday at 3pm?' });
     bad(`Got it, Friday at 3 PM. ${end}`, { customer: 'monday at 3pm?' });
+  }
+  for (const text of ['Monday at 3 PM is free.', 'Monday is open.', 'I can come Monday at 3 PM.', 'I\'m available Monday.', 'I\'m free at 3 PM.', 'Monday at 3 PM works for me.']) {
+    bad(`${text} I'll confirm it shortly.`, { customer: 'Monday at 3 PM?' });
+    ok(text, { customer: 'Monday at 3 PM?', auto: null });
   }
   bad('Got it, Monday at 3 PM. Let me confirm the wall type.', { customer: 'Monday at 3 PM?' });
   // The owner reads a draft.

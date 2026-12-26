@@ -233,6 +233,8 @@ export async function fetchMessages(env: TtEnv, leadId: string): Promise<Message
 
 /** Sends a message to the customer. Never repeated on a timeout: it may have been delivered. */
 export async function sendMessage(env: TtEnv, leadId: string, text: string): Promise<Message | null> {
+  // The place for offered times, left unfilled in a draft.
+  if (text.includes('{times}')) throw new ThumbtackError('В тексте осталась пометка {times}. Впишите время или удалите её.');
   await accessToken(env); // Fail here, before anything is sent, when access is gone.
   try {
     return parseMessage(await api(env, 'POST', `/negotiations/${seg(leadId)}/messages`, { text }), now());

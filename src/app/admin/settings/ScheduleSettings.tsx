@@ -27,7 +27,7 @@ const numberOf = (text: string) => (text.trim() ? Number(text) : NaN);
 
 /** The form's fields as typed. */
 function fieldsOf(s: Schedule) {
-  const fields: Record<string, string> = { nearbyZips: s.nearbyZips.join(', ') };
+  const fields: Record<string, string> = { nearbyZips: s.nearbyZips.join(', '), autoOffers: s.autoOffers ? 'on' : '' };
   for (const { key } of HOURS) {
     fields[`${key}-from`] = clock(s[key].from);
     fields[`${key}-to`] = clock(s[key].to);
@@ -40,6 +40,7 @@ const scheduleOf = (f: Record<string, string>) => ({
   ...Object.fromEntries(HOURS.map(({ key }) => [key, { from: minutesOf(f[`${key}-from`]), to: minutesOf(f[`${key}-to`]) }])),
   ...Object.fromEntries(NUMBERS.map(({ key }) => [key, numberOf(f[key])])),
   nearbyZips: f.nearbyZips.split(/[\s,;]+/).filter(Boolean),
+  autoOffers: f.autoOffers === 'on',
 });
 
 /** Working hours and the other limits for offered visit times, one set for both businesses. */
@@ -51,12 +52,14 @@ export default function ScheduleSettings({ initial }: { initial: Schedule }) {
   const [error, setError] = useState('');
   const changed = Object.keys(saved).some((k) => saved[k] !== fields[k]);
 
+  function edit(name: string, value: string) {
+    setFields({ ...fields, [name]: value });
+    setNote('');
+  }
+
   const input = (name: string) => ({
     id: `schedule-${name}`, value: fields[name], disabled: busy, className: INPUT,
-    onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
-      setFields({ ...fields, [name]: e.target.value });
-      setNote('');
-    },
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) => edit(name, e.target.value),
   });
 
   async function save(e: React.FormEvent) {
@@ -81,6 +84,14 @@ export default function ScheduleSettings({ initial }: { initial: Schedule }) {
       <h2 id="schedule-title" className="font-heading text-lg font-bold">Когда предлагать визиты</h2>
       <p className="mt-1 text-sm text-neutral-600">Общее для обоих бизнесов. Время нью-йоркское. Визит должен целиком помещаться в рабочие часы.</p>
       <form onSubmit={save}>
+        <label className="mt-4 flex min-h-11 items-center gap-3 font-semibold">
+          <input
+            type="checkbox" role="switch" aria-describedby="schedule-auto-hint" checked={fields.autoOffers === 'on'} disabled={busy}
+            onChange={(e) => edit('autoOffers', e.target.checked ? 'on' : '')} className="size-5 shrink-0"
+          />
+          Предлагать время в автоответах
+        </label>
+        <p id="schedule-auto-hint" className="text-sm text-neutral-600">Пока выключено, время предлагается только в черновиках и пробном режиме.</p>
         {HOURS.map(({ key, label }) => (
           <fieldset key={key} className="mt-4">
             <legend className="font-semibold">{label}</legend>
