@@ -17,6 +17,7 @@ interface Item {
   __typename: string;
   startAt: string | null;
   endAt: string | null;
+  allDay: boolean;
   property?: Property | null;
   visitProperty?: Property | null;
 }
@@ -34,7 +35,7 @@ const query = (from: number, to: number) => `query ReadCalendar($after: String) 
     occursWithin: { startAt: "${new Date(from).toISOString()}", endAt: "${new Date(to).toISOString()}" }, includeUnassigned: true
   }) {
     nodes {
-      __typename startAt endAt
+      __typename startAt endAt allDay
       ... on Visit { visitProperty: property { ...Place } }
       ... on Assessment { property { ...Place } }
       ... on Task { property { ...Place } }
@@ -45,14 +46,12 @@ const query = (from: number, to: number) => `query ReadCalendar($after: String) 
 }
 fragment Place on Property { address { street1 city province postalCode } }`;
 
-/** The address for Google. Empty when there is neither a street nor a ZIP code. */
+/** The address for Google: the bare ZIP code without a street, empty without either. */
 function addressOf(property: Property | null | undefined): string {
   const a = property?.address;
-  if (!a?.street1 && !a?.postalCode) return '';
+  if (!a?.street1) return a?.postalCode ?? '';
   return [a.street1, a.city, [a.province, a.postalCode].filter(Boolean).join(' ')].filter(Boolean).join(', ');
 }
-
-const midnight = (at: number) => nyTime(nyDate(at), 0) === at;
 
 function busyFrom(item: Item): Busy | null {
   const start = Date.parse(item.startAt ?? '');
@@ -60,8 +59,7 @@ function busyFrom(item: Item): Busy | null {
   if (REMINDERS.includes(item.__typename) || Number.isNaN(start) || Number.isNaN(stop)) return null;
   const end = Math.max(start, stop);
   const place = addressOf(item.visitProperty ?? item.property);
-  // Jobber's all-day items run from New York midnight to 23:59:59.
-  return midnight(start) && midnight(end + 1000) ? { start, end, place, allDay: true } : { start, end, place };
+  return item.allDay ? { start, end, place, allDay: true } : { start, end, place };
 }
 
 /** Everything in the calendar between two moments. Throws rather than return a part of it. */

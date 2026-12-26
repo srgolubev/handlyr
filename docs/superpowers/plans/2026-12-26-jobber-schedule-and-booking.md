@@ -113,7 +113,7 @@ Checked in GraphiQL on 2026-12-26, version `2026-11-26`, queries only.
 
 - `scheduledItems(first, after, filter: { occursWithin: { startAt, endAt }, includeUnassigned })` returns `Visit`, `Task`, `Event`, `Assessment`, `InvoiceReminder` and `QuoteReminder`. The two reminders are all-day notes about money, not time: leave them out.
 - The other four have `property { address { street1 city province postalCode } }` (nullable except on `Visit`) and `isComplete`. Completed items come without asking.
-- `startAt` and `endAt` are UTC. An all-day item runs from New York midnight to 23:59:59 of the same New York day.
+- `startAt` and `endAt` are UTC, and `allDay: Boolean!` sits next to them on the shared interface. An all-day item runs from New York midnight to 23:59:59 of the same New York day.
 - `user` without an id is the signed-in user.
 - 40 days of calendar with `first: 100` reserve about 1,900 points of 10,000 and use about 660; 500 come back each second.
 - `requests(filter: { createdAt: { after } })`: `source` is `Thumbtack` for its leads. The phone is in `client.phones { number normalizedPhoneNumber }`, the latter as `+1` and ten digits; `Request.phone` is empty for them and `property` usually is too.

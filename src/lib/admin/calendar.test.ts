@@ -95,6 +95,7 @@ test('asks for the whole range, unassigned items included', async () => {
   assert.match(query, /^query ReadCalendar\b/);
   assert.ok(query.includes(`occursWithin: { startAt: "${new Date(from).toISOString()}", endAt: "${new Date(to).toISOString()}" }`));
   assert.ok(query.includes('includeUnassigned: true'));
+  assert.match(query, /__typename startAt endAt allDay\b/);
   // Visit.property is non-null and the others aren't: GraphQL refuses both under one name.
   assert.match(query, /\.\.\. on Visit \{ visitProperty: property /);
 });
@@ -106,7 +107,8 @@ test('a place needs a street or a ZIP code', async () => {
     place({ street1: null, city: 'Testville', province: 'NY', postalCode: '11201' }),
     place({ street1: '', city: 'Testville', province: 'NY', postalCode: '' }),
   );
-  assert.deepEqual((await readBusy(from, to)).map((b) => b.place), ['1 Example St, Testville, NY', 'Testville, NY 11201', '']);
+  // Without a street, the bare ZIP code: travel knows not to ask for a drive within one.
+  assert.deepEqual((await readBusy(from, to)).map((b) => b.place), ['1 Example St, Testville, NY', '11201', '']);
 });
 
 test('reminders are left out, any other type is busy', async () => {
@@ -141,7 +143,7 @@ test('reads from New York midnight today to the end of the horizon', async () =>
 
 test('an all-day item blocks only its own New York day, and needs no driving', async () => {
   stopClock();
-  calendar(item('Visit', '2026-12-30T00:00', '2026-12-30T23:59:59', { visitProperty: property('3 Example St') }));
+  calendar(item('Visit', '2026-12-30T00:00', '2026-12-30T23:59:59', { allDay: true, visitProperty: property('3 Example St') }));
   assert.equal((await readBusy(from, to))[0].allDay, true);
   const slots = await freeTimes(lead('11201'));
   assert.deepEqual(starts(slots, '2026-12-30'), []);
@@ -149,6 +151,14 @@ test('an all-day item blocks only its own New York day, and needs no driving', a
   assert.equal(starts(slots, '2026-12-29').at(-1), '16:00');
   assert.equal(starts(slots, '2026-12-31')[0], '09:00');
   assert.equal(routes.length, 0);
+});
+
+test('only Jobber says what is all-day, not the times', async () => {
+  calendar(
+    item('Event', '2026-12-29T00:00', '2026-12-29T23:59:59', { allDay: false }),
+    item('Task', '2026-12-30T10:00', '2026-12-30T11:00', { allDay: true }),
+  );
+  assert.deepEqual((await readBusy(from, to)).map((b) => b.allDay), [undefined, true]);
 });
 
 test('Google minutes change the offered times', async () => {
