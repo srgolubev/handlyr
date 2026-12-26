@@ -5,7 +5,7 @@ import path from 'node:path';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import { DEFAULT_MODEL } from './aiModels';
 import type { BookingForm } from './bookingForm';
-import type { Lead, Message } from './leads';
+import type { Booking, Lead, Message } from './leads';
 
 // The booking form filled from the chat, with fake Jobber, Google and Claude.
 
@@ -26,7 +26,7 @@ const message = (from: Message['from'], text: string, sentAt = '2026-12-26T16:00
 const lead: Lead = {
   id: '1', name: 'Alex Sample', phone: '(212) 555-0101', category: 'Shelves', description: 'Two shelves', address: 'Testville, NY 11201', details: [],
   times: [{ start: '2026-12-30T15:00:00.000Z', end: '' }], attachments: [], estimate: '$999', leadPrice: '$7', createdAt: '2026-12-26T15:00:00.000Z', status: 'open', answeredAt: '',
-  messages: [message('business', 'Tuesday at 10 AM?'), message('customer', "Yes. It's 5 Example St, apt 2. Late night note", '2026-12-26T03:30:00.000Z')],
+  messages: [message('business', 'Tuesday at 10 AM? Or call (212) 555-0166'), message('customer', "Yes. It's 5 Example St, apt 2. Late night note", '2026-12-26T03:30:00.000Z')],
 };
 const NOTHING = { name: '', phone: '', street: '', apt: '', city: '', state: '', zip: '', start: '', title: '', notes: '', minutes: 0 };
 const SAID = { ...NOTHING, street: '5 Example St', apt: '2', start: '2026-12-29T10:00', title: 'Install two shelves', notes: 'Agreed on $85' };
@@ -116,10 +116,17 @@ test('what nobody said stays empty', async () => {
 
 test('only a real number from the chat is the phone, never the one from Thumbtack', async () => {
   answer = { ...SAID, phone: '+1 212 555 0142' };
-  assert.equal((await draft()).form.phone, '(212) 555-0142');
-  assert.equal((await draft()).said.phone, '(212) 555-0142');
-  answer = { ...SAID, phone: 'in my profile' };
-  assert.equal((await draft()).form.phone, '');
+  const wrote = 'Apt 2, call me: 212.555-0142';
+  for (const said of [{ messages: [...lead.messages, message('customer', wrote)] }, { description: wrote }, { details: [{ question: 'Phone?', answer: wrote }] }]) {
+    const got = await draft({ ...lead, ...said });
+    assert.deepEqual([got.form.phone, got.said?.phone], ['(212) 555-0142', '(212) 555-0142']);
+  }
+  assert.equal((await draft()).form.phone, ''); // the AI made it up
+  assert.equal((await draft({ ...lead, messages: [message('customer', 'Units 2125 and 55, 50142 sq ft')] })).form.phone, '');
+  for (const phone of ['in my profile', '212 555 0166']) { // that one is the business's own
+    answer = { ...SAID, phone };
+    assert.equal((await draft()).form.phone, '');
+  }
 });
 
 test("another address in the chat isn't mixed with the lead's", async () => {
@@ -187,7 +194,7 @@ test('requests of the week around the lead are read from every page', async () =
   assert.deepEqual(got.requests.map((r) => r.id), ['near', 'week']);
   assert.equal(got.form.requestId, 'near');
   assert.deepEqual(got.requests[0], {
-    id: 'near', clientId: 'client-near', name: 'Robin Other', phones: ['+12125550101'], places: [], more: false, title: 'Shelves', createdAt: '2026-12-26T15:01:00Z',
+    id: 'near', clientId: 'client-near', name: 'Robin Other', phones: ['+12125550101'], own: [], places: [], more: false, title: 'Shelves', createdAt: '2026-12-26T15:01:00Z',
   });
   const asked = queries.filter((q) => q.query.includes('requests('));
   assert.equal(asked.length, 2);
@@ -290,7 +297,7 @@ test('the only client with the full name is chosen, and gives the address and ph
   assert.deepEqual(addressIn(got), ['5 Example Street', 'Apt 2', 'Testville', 'NY', '11201']);
   assert.equal(got.form.phone, '(212) 555-0177');
   assert.deepEqual(got.clients.map((c) => c.id), ['c1']);
-  assert.equal(got.said.street, '');
+  assert.equal(got.said?.street, '');
   assert.deepEqual(got.problems, []);
   const asked = queries.find((q) => q.query.includes('searchTerm'))!;
   assert.equal(asked.variables.name, 'Alex Sample');
@@ -357,5 +364,54 @@ test('a booking saved before clients could be chosen still opens', async () => {
   assert.equal(clientId, '');
   const got = await draft({ ...lead, booking: { at: lead.createdAt, form: { ...old, end: '2026-12-29T11:00' } as BookingForm } });
   assert.deepEqual(choice(got), ['', '']);
-  assert.deepEqual([got.said.street, got.duration, got.estimated], ['5 Example St', 60, false]); // a moved start keeps the length
+  assert.deepEqual([got.said, got.duration, got.estimated], [null, 60, false]); // a moved start keeps the length
+});
+
+test('a client without a request is chosen only when it is sure that this lead has none', async () => {
+  found = [card('c1', 'Alex Sample', '+12125550177', [HOME])];
+  assert.deepEqual(choice(await draft()), ['', 'c1']);
+  requests = [[node('stranger', '2026-12-26T15:01:00Z')]];
+  assert.deepEqual(choice(await draft()), ['', 'c1']); // nobody's request but theirs
+  requests = [[node('a', '2026-12-26T15:01:00Z', '+12125550101'), node('b', '2026-12-25T15:01:00Z', '+12125550101')]];
+  assert.deepEqual(choice(await draft()), [null, '']); // two may be this lead's
+  requests = null;
+  assert.deepEqual(choice(await draft()), [null, '']);
+});
+
+test("a number that Thumbtack gave for another lead isn't offered as the customer's own", async () => {
+  writeFileSync(path.join(dir, 'thumbtack.json'), JSON.stringify({ leads: [lead, { ...lead, id: '2', phone: '(212) 555-0177' }], reviews: [], lastEventAt: '' }));
+  found = [card('c1', 'Alex Sample', '+12125550177', [HOME])];
+  const got = await draft().finally(() => rmSync(path.join(dir, 'thumbtack.json')));
+  assert.deepEqual([got.form.phone, got.clients[0].own, got.clients[0].phones], ['', [], ['+12125550177']]);
+});
+
+test('whether the AI has read the chat is known', async () => {
+  assert.equal((await draft()).said?.chatRead, true);
+  answer = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (input, init) => (String(input instanceof Request ? input.url : input).includes('anthropic') ? new Response('{}', { status: 400 }) : real(input, init));
+  const { said } = await draft();
+  assert.deepEqual([said?.chatRead, said?.zip], [false, '11201']);
+});
+
+test('a reopened booking knows what the chat said', async () => {
+  const said = { street: '', apt: '', city: '', state: '', zip: '', phone: '', chatRead: true };
+  found = [card('c1', 'Alex Sample', '+12125550177', [HOME, WORK])];
+  const saved = { ...form, name: 'Alex Sample', clientId: 'c1', phone: '2125550177' };
+  const got = await draft({ ...lead, booking: { at: lead.createdAt, form: saved, said } });
+  assert.deepEqual(got.said, said);
+  assert.deepEqual(got.form, { ...saved, phone: '(212) 555-0177' });
+  assert.equal(got.clients[0].places.length, 2);
+});
+
+test("Thumbtack's number in a booking from before this change is left out, unless it can't change any more", async () => {
+  const phone = '2125550101';
+  const saved = { ...form, name: 'Alex Sample', phone };
+  const open = async (booking: Partial<Booking>) => (await draft({ ...lead, booking: { at: lead.createdAt, form: saved, ...booking } })).form.phone;
+  assert.equal(await open({ form: { ...saved, requestId: 'near' }, clientId: 'c1' }), '');
+  assert.equal(await open({}), '');
+  for (const fixed of [{ clientId: 'c1' }, { pending: 'client' as const }, { jobId: 'job' }, { visitId: 'visit' }]) assert.equal(await open(fixed), '(212) 555-0101');
+  assert.equal(await open({ form: { ...saved, phone: '2125550142' } }), '(212) 555-0142');
+  // Since then it's in the form only when the customer wrote it.
+  assert.equal(await open({ said: { street: '', apt: '', city: '', state: '', zip: '', phone, chatRead: true } }), '(212) 555-0101');
 });

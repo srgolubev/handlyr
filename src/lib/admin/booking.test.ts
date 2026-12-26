@@ -57,7 +57,7 @@ interface Row { id: string; createdAt: string }
 interface Phone { id?: string; number: string; normalizedPhoneNumber: string | null; primary?: boolean }
 interface Client extends Row { name: string; phones: Phone[] }
 interface Property extends Row { clientId: string; address: { street1: string; street2: string | null; city?: string; province?: string; postalCode: string } }
-interface Job extends Row { clientId: string; propertyId: string; title: string; requestId?: string }
+interface Job extends Row { clientId: string; propertyId: string; title: string; requestId?: string; requestedAt?: string }
 interface Visit extends Row { jobId: string; startAt: string | null; endAt: string | null }
 let clients: Client[];
 let properties: Property[];
@@ -131,7 +131,8 @@ function answerQuery(name: string, v: Record<string, string>): object | null {
   if (name === 'BookingClientsSince') return { clients: page(clients) };
   if (name === 'BookingPhones') return { clientPhones: page(clients.flatMap((c) => c.phones)) }; // the search may bring more than asked
   if (name === 'BookingJobs') {
-    return { client: { jobs: page(jobs.filter((j) => j.clientId === v.id).map((j) => ({ ...j, jobberWebUri: `https://secure.getjobber.com/jobs/${j.id}`, property: { id: j.propertyId }, request: j.requestId ? { id: j.requestId } : null }))) } };
+    const { name, phones } = clients.find((c) => c.id === v.id)!;
+    return { client: { name, phones, jobs: page(jobs.filter((j) => j.clientId === v.id).map((j) => ({ ...j, jobberWebUri: `https://secure.getjobber.com/jobs/${j.id}`, property: { id: j.propertyId }, request: j.requestId ? { id: j.requestId, createdAt: j.requestedAt ?? '2026-12-26T15:00:00.000Z' } : null }))) } };
   }
   if (name === 'BookingVisits') return { job: jobs.some((j) => j.id === v.id) ? { visits: page(visits.filter((x) => x.jobId === v.id)) } : null };
   return assert.fail(`unexpected query ${name}`);
@@ -984,11 +985,7 @@ test("the customer's number takes the place of the one from Thumbtack", async ()
   }
 });
 
-test("without a number from Thumbtack the customer's is only added, and the one from Thumbtack is never written", async () => {
-  clients[0].phones = [{ ...THIRD }];
-  await book('1', { ...form, phone: THUMBTACK.number });
-  assert.equal(count('clientEdit'), 0);
-  jobs = [];
+test("without a number from Thumbtack the customer's is only added", async () => {
   saveLead({ phone: '', booking: undefined, status: 'open', messages: [] });
   clients[0].phones = [{ ...THUMBTACK }];
   await book('1', form);
@@ -1089,4 +1086,67 @@ test('an untidy address in the card is the same address', async () => {
     assert.equal(count('propertyCreate'), 0);
     assert.equal(jobs[0].propertyId, `untidy-${i}`);
   }
+});
+
+test("a customer's number that is also Thumbtack's is added when the card has none, and replaces nothing", async () => {
+  clients[0].phones = [{ ...THIRD }];
+  await book('1', { ...form, phone: THUMBTACK.number });
+  assert.deepEqual(inputs.clientEdit, { id: 'client-1', input: { phonesToAdd: [{ number: THUMBTACK.number, primary: true }] } });
+  [jobs, calls] = [[], []];
+  clients[0].phones = [{ ...THUMBTACK }, { ...THIRD }];
+  saveLead({ booking: undefined, status: 'open', messages: [] });
+  await book('1', { ...form, phone: THUMBTACK.number });
+  assert.equal(count('clientEdit'), 0);
+});
+
+test("a number that is another lead's deletes nothing", async () => {
+  clients[0].phones = [{ ...THUMBTACK }, { ...OWN }];
+  save('thumbtack.json', { leads: [readLead(), { ...readLead(), id: '2', phone: '(212) 555-0142' }], reviews: [], lastEventAt: '' });
+  assert.equal((await book('1', form)).problem, undefined);
+  assert.equal(count('clientEdit'), 0);
+  assert.equal(clients[0].phones.length, 2);
+});
+
+test("a chosen client who has a job from this lead's request gets no second one", async () => {
+  const HAS_JOB = 'По этой заявке в Jobber уже есть работа. Проверьте её там.';
+  const made = (requestedAt: string) => ({ id: 'by-hand', createdAt: '2026-12-26T15:30:00Z', clientId: 'client-1', propertyId: 'elsewhere', title: '', requestId: 'request-1', requestedAt });
+  const [now15, days, month] = ['2026-12-26T15:10:00Z', '2026-12-23T15:00:00Z', '2026-11-20T15:00:00Z'];
+  const cases: [Phone, string, boolean][] = [
+    [THIRD, now15, true], // by the name, within the hour
+    [THUMBTACK, days, true], // by Thumbtack's number, within the week
+    [THIRD, days, false], [THUMBTACK, month, false], // an earlier order of the same client
+  ];
+  for (const [number, at, isRefused] of cases) {
+    [jobs, visits, calls] = [[made(at)], [], []];
+    clients[0].phones = [{ ...number }];
+    saveLead({ booking: undefined, status: 'open', messages: [] });
+    const { problem } = await book('1', chosen);
+    assert.equal(problem, isRefused ? HAS_JOB : undefined, `${number.id} ${at}`);
+    if (isRefused) assert.deepEqual([calls, readLead().booking], [[], undefined]);
+  }
+
+  // Made by hand while our own try had no answer.
+  jobs = [];
+  saveLead({ booking: undefined, status: 'open', messages: [] });
+  trouble = { jobCreate: 'dropped' };
+  await book('1', chosen);
+  jobs.push(made(now15));
+  trouble = {};
+  later(3);
+  assert.equal((await again()).problem, HAS_JOB);
+  assert.deepEqual(calls, []);
+});
+
+test('what the chat said stays with the booking, whoever is chosen', async () => {
+  const said = { street: '', apt: '', city: '', state: '', zip: '', phone: '', chatRead: true };
+  jar.clear();
+  await startSession();
+  clients.push({ id: 'client-2', createdAt: '', name: 'Alex Sample', phones: [] });
+  trouble = { propertyCreate: 'refuse' };
+  await press({ form: chosen, said });
+  assert.deepEqual(bookingNow().said, said);
+  await press({ form: { ...chosen, clientId: 'client-2' } }); // a page that doesn't send it
+  assert.deepEqual([bookingNow().said, bookingNow().clientId], [said, 'client-2']);
+  await press({ form: chosen, said: { street: 5 } });
+  assert.deepEqual(bookingNow().said, said);
 });

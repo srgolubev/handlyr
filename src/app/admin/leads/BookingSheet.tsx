@@ -6,7 +6,7 @@ import type { Booked } from '@/lib/admin/booking';
 import type { BookingDraft } from '@/lib/admin/bookingDraft';
 import {
   addressNote, bookingErrors, confirmation, endFrom, endOn, firstNameOf, fixedFields, followVisit, hasToPick, isFixed, isPast, LIMITS, mayHavePassed,
-  parseBooking, refill, replacesRelay, typedFields, type About, type BookingForm, type Choice, type JobberClient,
+  parseBooking, refill, replacesRelay, saidWith, typedFields, type About, type BookingForm, type Choice, type JobberClient, type Said,
 } from '@/lib/admin/bookingForm';
 import { isBookable, lastFromCustomer, type Lead } from '@/lib/admin/leads';
 import { placeLine, samePlace } from '@/lib/admin/place';
@@ -16,7 +16,6 @@ import { when } from './format';
 
 const INPUT = 'mt-1 block min-h-11 w-full min-w-0 rounded-xl border px-3 py-2 text-base text-text-dark';
 const LABEL = 'block min-w-0 text-sm text-neutral-600';
-const HINT = 'mt-1 text-sm text-neutral-600';
 const CHECK_AFTER = 700;
 const NOT_CHECKED = 'Не удалось проверить расписание Jobber.';
 
@@ -26,13 +25,13 @@ const lastDigits = ([phone = '']: string[]) => phone && `…${phone.replace(/\D/
 /** A client in the list: the name, address and phone tell namesakes apart. */
 const clientLine = ({ name, places, phones, more }: JobberClient) => {
   const others = places.length > 1 || more ? ' и другие' : '';
-  return [name, places[0] && `${placeLine(places[0])}${others}`, lastDigits(phones)].filter(Boolean).join(' · ');
+  return [name, lastDigits(phones), places[0] && `${placeLine(places[0])}${others}`].filter(Boolean).join(' · ');
 };
 
 const urlOf = (leadId: string) => `/api/admin/leads/${leadId}/booking/draft`;
 
-/** `seen` is the warning about the time that the owner has read, `read` the customer's last message when the form was opened. */
-export type OnBook = (id: string, form: BookingForm, seen: string, read: string) => Promise<Booked>;
+/** `seen` is the warning about the time that the owner has read, `read` the customer's last message when the form was opened, `said` what the chat said. */
+export type OnBook = (id: string, form: BookingForm, seen: string, read: string, said?: Said) => Promise<Booked>;
 
 /** The form for scheduling a lead in Jobber. Closing it asks first when something was changed. */
 export default function BookingSheet({ lead, open, onBook, onClose }: { lead: Lead; open: boolean; onBook: OnBook; onClose: () => void }) {
@@ -64,10 +63,10 @@ export default function BookingSheet({ lead, open, onBook, onClose }: { lead: Le
   }
 
   /** Ends with the sheet closed, or with what the form has to show. */
-  async function book(form: BookingForm, seen: string, read: string): Promise<Booked> {
+  async function book(form: BookingForm, seen: string, read: string, said?: Said): Promise<Booked> {
     saving.current = true;
     try {
-      const result = await onBook(lead.id, form, seen, read);
+      const result = await onBook(lead.id, form, seen, read, said);
       if (JSON.stringify(result.lead.booking?.form) === JSON.stringify(parseBooking(form, lead.booking))) edited.current = false;
       if (result.lead.booking?.visitId && !isBookable(result.lead)) leave();
       return result;
@@ -94,7 +93,7 @@ export default function BookingSheet({ lead, open, onBook, onClose }: { lead: Le
 
 interface Inside {
   lead: Lead;
-  onBook: (form: BookingForm, seen: string, read: string) => Promise<Booked>;
+  onBook: (form: BookingForm, seen: string, read: string, said?: Said) => Promise<Booked>;
   onEdit: () => void;
 }
 
@@ -115,7 +114,7 @@ function Loading({ lead, onBook, onEdit }: Inside) {
     load();
   }, [load]);
 
-  if (draft) return <Fields lead={lead} draft={draft} onBook={(form, seen) => onBook(form, seen, read)} onEdit={onEdit} />;
+  if (draft) return <Fields lead={lead} draft={draft} onBook={(form, seen, said) => onBook(form, seen, read, said)} onEdit={onEdit} />;
   if (!error) return <p role="status" className="py-6 text-sm text-neutral-600">{lead.booking ? 'Открываю форму…' : 'ИИ заполняет форму…'}</p>;
   return (
     <div role="alert" className="py-4 text-sm text-error">
@@ -129,7 +128,7 @@ type Typed = Omit<BookingForm, 'start' | 'end' | 'message' | keyof Choice> & { d
 
 interface FieldsProps extends Omit<Inside, 'onBook'> {
   draft: BookingDraft;
-  onBook: (form: BookingForm, seen: string) => Promise<Booked>;
+  onBook: (form: BookingForm, seen: string, said?: Said) => Promise<Booked>;
 }
 
 function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
@@ -213,7 +212,7 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
     setNote({ text: '', what: '' });
     let answer = { text: '', what: '' };
     try {
-      const { warning, problem } = await onBook(form, checking ? '' : checked.warning);
+      const { warning, problem } = await onBook(form, checking ? '' : checked.warning, saidWith(draft.said, form, mine));
       if (warning) {
         setChecked({ what: toCheck, warning });
         answer = { text: `${warning.replace(/\.$/, '')}. Визит пока не записан. Нажмите ещё раз, чтобы записать всё равно.`, what: toCheck };
@@ -225,20 +224,20 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
     button.current?.focus();
   }
 
-  /** What every field has in common. */
-  const field = (name: string) => {
+  /** What every field has in common. `hint` is the id of a line about it. */
+  const field = (name: string, hint?: string | false) => {
     const wrong = left.has(name) && Boolean(errors[name]);
     return {
       onBlur: () => setLeft((all) => new Set(all).add(name)),
-      'aria-invalid': wrong || undefined, 'aria-describedby': wrong ? `booking-${name}-error` : undefined,
+      'aria-invalid': wrong || undefined, 'aria-describedby': [wrong && `booking-${name}-error`, hint].filter(Boolean).join(' ') || undefined,
       className: `${INPUT} ${isStill(name) ? 'bg-neutral-100' : 'bg-white'} ${wrong ? 'border-error' : 'border-neutral-300'}`,
     };
   };
   const error = (name: string) => left.has(name) && errors[name] && (
     <p id={`booking-${name}-error`} role="alert" className="mt-1 text-sm text-error">{errors[name]}</p>
   );
-  const text = (name: keyof Typed) => ({
-    ...field(name), value: typed[name], autoComplete: 'off', readOnly: isStill(name),
+  const text = (name: keyof Typed, hint?: string | false) => ({
+    ...field(name, hint), value: typed[name], autoComplete: 'off', readOnly: isStill(name),
     maxLength: name === 'date' || name === 'from' ? undefined : LIMITS[name],
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       const { value } = e.target;
@@ -259,7 +258,7 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
     onEdit();
     setChoice(next);
     setMine(kept);
-    setTyped({ ...typed, ...refill(draft.said, shown, kept, nextCard, lead.phone) });
+    setTyped({ ...typed, ...refill(draft, shown, kept, next, nextCard) });
   }
   const chosen = requestId === null ? '?' : requestId ? `request:${requestId}` : clientId && `client:${clientId}`;
 
@@ -268,7 +267,10 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
     setTyped({ ...typed, ...place });
     setMine(new Set([...mine].filter((name) => !(name in place))));
   }
-  const noteOnAddress = !isStill('street') && addressNote(typed, card, !draft.said.street && !mine.has('street'));
+  const noteOnAddress = !isStill('street') && addressNote(typed, card, draft.said !== null && !draft.said.street && !mine.has('street'));
+  const hasNamesake = draft.namesake && requestId === draft.form.requestId;
+  const phoneHint = draft.said?.chatRead && !draft.said.phone && !typed.phone.trim() ? 'Клиент не написал номер.'
+    : !isStill('phone') && replacesRelay(card, typed.phone, lead.phone) ? 'В карточке Jobber номер Thumbtack заменю на этот.' : '';
 
   return (
     <form noValidate onSubmit={submit} className="pt-1">
@@ -286,7 +288,7 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
         <div>
           <label className={LABEL}>
             Клиент в Jobber
-            <select required disabled={isStill('requestId')} {...field('requestId')} value={chosen} onChange={(e) => choose(e.target.value)}>
+            <select required disabled={isStill('requestId')} {...field('requestId', hasNamesake && 'booking-namesake')} value={chosen} onChange={(e) => choose(e.target.value)}>
               {requestId === null && <option value="?" disabled>Выберите</option>}
               {(requestId || clientId) && !card && <option value={chosen}>Выбранный раньше</option>}
               {draft.requests.map((r) => (
@@ -297,15 +299,14 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
             </select>
           </label>
           {error('requestId')}
-          {draft.namesake && requestId === draft.form.requestId && (
-            <p className="mt-1 text-sm font-medium text-error">В Jobber есть ещё клиент с таким именем. Проверьте, кого выбрать.</p>
-          )}
+          <p id="booking-namesake" role="status" className="mt-1 text-sm font-medium text-error">
+            {hasNamesake && 'В Jobber есть ещё клиент с таким именем. Проверьте, кого выбрать.'}
+          </p>
         </div>
         <div>
-          <label className={LABEL}>Телефон<input type="tel" {...text('phone')} /></label>
+          <label className={LABEL}>Телефон<input type="tel" {...text('phone', phoneHint !== '' && 'booking-phone-hint')} /></label>
           {error('phone')}
-          {!draft.said.phone && !typed.phone.trim() && <p className={HINT}>Клиент не написал номер.</p>}
-          {!isStill('phone') && replacesRelay(card, typed.phone, lead.phone) && <p className={HINT}>В карточке Jobber номер Thumbtack заменю на этот.</p>}
+          <p id="booking-phone-hint" role="status" className="mt-1 text-sm text-neutral-600">{phoneHint}</p>
         </div>
         <fieldset className="space-y-3">
           <legend className="font-semibold">Адрес</legend>

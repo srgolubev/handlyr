@@ -2,7 +2,7 @@ import 'server-only';
 import { AiError } from './aiError';
 import type { AiModel } from './aiModels';
 import {
-  bookingErrors, confirmation, endFrom, fillFrom, firstNameOf, isUsPhone, matchRequests, nameOf,
+  AROUND, bookingErrors, confirmation, endFrom, fillFrom, firstNameOf, fixedFields, foreignPhones, isUsPhone, matchRequests, nameOf,
   type BookingForm, type Card, type Choice, type JobberClient, type JobberRequest, type Said,
 } from './bookingForm';
 import { addressOf, partsOf, readBusy } from './calendar';
@@ -10,6 +10,7 @@ import { formatPhone, normalizePhone } from './contacts';
 import { extractBooking, type Extracted } from './draft';
 import { JobberError, jobber } from './jobberApi';
 import type { Lead } from './leads';
+import { readLeads } from './leadStore';
 import { fillPlace, placeFromJobber, samePlace, sameText, tidyPlace, type JobberAddress, type Place } from './place';
 import { readSchedule } from './scheduleStore';
 import { fits, inHours, nyDate, nyMoment, nyTime } from './slots';
@@ -17,9 +18,7 @@ import { drivesFor } from './travel';
 
 // Fills the booking form. Only reads: nothing changes in Jobber and nothing is sent.
 
-const DAY = 24 * 60 * 60_000;
 const DAY_MINUTES = 24 * 60;
-const AROUND = 7 * DAY;
 const BUDGET = 10_000;
 const MAX_PAGES = 5;
 
@@ -28,8 +27,8 @@ export interface BookingDraft {
   requests: JobberRequest[];
   /** Other clients with the customer's name. */
   clients: JobberClient[];
-  /** What the address and phone were filled from, for when the owner chooses another client. */
-  said: Said;
+  /** What the address and phone were filled from, for when the owner chooses another client. Null when that isn't known. */
+  said: Said | null;
   /** The request was chosen here, and somebody else has the same name. */
   namesake: boolean;
   /** What is wrong with the time. */
@@ -73,16 +72,18 @@ const FIND_CLIENTS = `query ReadClients($name: String!) {
   clients(first: 50, searchTerm: $name) { nodes { ${card(20)} } pageInfo { hasNextPage } }
 }`;
 
-function readCard({ name, phones, clientProperties: { nodes, pageInfo } }: JobberCard): Card {
+/** `thumbtack` are the numbers Thumbtack gave, for this lead or another. */
+function readCard({ name, phones: all, clientProperties: { nodes, pageInfo } }: JobberCard, thumbtack: Set<string>): Card {
+  const phones = all.map((p) => p.normalizedPhoneNumber || p.number);
   const places = nodes.flatMap(({ address }) => (address?.street1?.trim() ? [placeFromJobber(address)] : []));
   return {
-    name: name ?? '', phones: phones.map((p) => p.normalizedPhoneNumber || p.number), more: pageInfo.hasNextPage,
+    name: name ?? '', phones, own: phones.map(normalizePhone).filter((p) => isUsPhone(p) && !thumbtack.has(p)), more: pageInfo.hasNextPage,
     places: places.filter((p, i) => places.findIndex((other) => samePlace(p, other)) === i),
   };
 }
 
 /** Requests created within a week of the lead. Throws rather than return a part: a missed one means a second client. */
-async function readRequests(lead: Lead): Promise<JobberRequest[]> {
+async function readRequests(lead: Lead, thumbtack: Set<string>): Promise<JobberRequest[]> {
   const deadline = Date.now() + BUDGET;
   const created = Date.parse(lead.createdAt);
   const found: JobberRequest[] = [];
@@ -92,7 +93,7 @@ async function readRequests(lead: Lead): Promise<JobberRequest[]> {
     for (const { id, title, createdAt, client } of requests.nodes) {
       const away = Math.abs(Date.parse(createdAt) - created);
       if (!client || !(away <= AROUND)) continue;
-      found.push({ id, clientId: client.id, ...readCard(client), title: title ?? '', createdAt });
+      found.push({ id, clientId: client.id, ...readCard(client, thumbtack), title: title ?? '', createdAt });
     }
     if (!requests.pageInfo.hasNextPage) return found;
     after = requests.pageInfo.endCursor;
@@ -101,10 +102,10 @@ async function readRequests(lead: Lead): Promise<JobberRequest[]> {
 }
 
 /** Clients with exactly this name. `all` is false when there may be more of them. */
-async function readClients(name: string): Promise<{ found: JobberClient[]; all: boolean }> {
+async function readClients(name: string, thumbtack: Set<string>): Promise<{ found: JobberClient[]; all: boolean }> {
   type Found = { clients: { nodes: JobberCard[]; pageInfo: { hasNextPage: boolean } } };
   const { clients } = await jobber<Found>(FIND_CLIENTS, { name }, BUDGET);
-  const found = clients.nodes.filter((c) => sameText(c.name ?? '') === sameText(name)).map((c) => ({ id: c.id, ...readCard(c) }));
+  const found = clients.nodes.filter((c) => sameText(c.name ?? '') === sameText(name)).map((c) => ({ id: c.id, ...readCard(c, thumbtack) }));
   return { found, all: !clients.pageInfo.hasNextPage };
 }
 
@@ -139,13 +140,16 @@ const placeOf = ({ street, apt, city, state, zip }: Place): Place => ({ street, 
 export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingDraft> {
   const saved = lead.booking?.form;
   const problems: string[] = [];
+  const thumbtack = foreignPhones(lead, (await readLeads('production')).leads).add(normalizePhone(lead.phone));
+  let chatRead = !saved;
   const [got, requests, schedule] = await Promise.all([
     saved ? NOTHING : extractBooking(lead, model).catch((e) => {
       if (!(e instanceof AiError)) throw e;
       problems.push(`ИИ не заполнил форму: ${e.message}.`);
+      chatRead = false;
       return NOTHING;
     }),
-    readRequests(lead).catch((e) => {
+    readRequests(lead, thumbtack).catch((e) => {
       logFailure('requests not read', e);
       problems.push('Заявки Jobber не загрузились. Откройте форму ещё раз, чтобы не создать клиента повторно.');
       return null;
@@ -153,41 +157,44 @@ export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingD
     readSchedule(),
   ]);
   const name = saved?.name || got.name || nameOf(lead);
-  const { found, all } = name ? await readClients(name).catch((e) => {
+  const { found, all } = name ? await readClients(name, thumbtack).catch((e) => {
     logFailure('clients not read', e);
     problems.push('Клиенты Jobber не загрузились. Откройте форму ещё раз, чтобы не создать клиента повторно.');
     return { found: [], all: null };
   }) : { found: [], all: true };
   if (all === false) problems.push('В Jobber слишком много клиентов с похожим именем, показаны не все. Проверьте там, нет ли нужного.');
 
-  const { list, chosen } = matchRequests(lead, requests ?? []);
+  const { list, likely, chosen } = matchRequests(lead, requests ?? []);
   const requested = list.find((r) => r.id === (saved ? saved.requestId : chosen));
   const clients = found.filter((c) => c.id !== requested?.clientId);
 
   if (saved) {
-    const form = { ...saved, clientId: saved.clientId ?? '', phone: formatPhone(saved.phone) };
+    // Before it was kept what the chat said, Thumbtack's number was filled in when there was no other.
+    const isRelay = !lead.booking?.said && normalizePhone(saved.phone) === normalizePhone(lead.phone) && !fixedFields(lead.booking, saved).includes('phone');
+    const form = { ...saved, clientId: saved.clientId ?? '', phone: isRelay ? '' : formatPhone(saved.phone) };
     // A visit that is in the calendar, or may be, would overlap with itself.
     const warning = lead.booking?.visitId || lead.booking?.pending === 'visit' ? '' : await checkTime(form);
     const length = ((nyMoment(form.end) ?? 0) - (nyMoment(form.start) ?? 0)) / 60_000;
     return {
-      form, requests: list, clients, said: { ...placeOf(form), phone: form.phone }, namesake: false, warning, problems,
+      form, requests: list, clients, said: lead.booking?.said ?? null, namesake: false, warning, problems,
       duration: length > 0 ? length : schedule.duration, estimated: false,
     };
   }
 
   const isFullName = /\S\s+\S/.test(name.trim());
-  const client = !chosen && all && isFullName && found.length === 1 ? found[0] : undefined;
+  // A request that may be this lead's, or requests that didn't load, are for the owner to look at.
+  const client = requests && !likely && all && isFullName && found.length === 1 ? found[0] : undefined;
   // Nobody found makes it a new client. When somebody is, or it isn't known, the owner says so.
   const isNew = requests?.length === 0 && all && !found.length;
   const choice: Choice = { requestId: chosen || (client || isNew ? '' : null), clientId: client?.id ?? '' };
 
   const said: Said = {
     ...fillPlace(tidyPlace(placeOf(got)), [tidyPlace(partsOf(lead.address))]),
-    phone: isUsPhone(got.phone) ? formatPhone(normalizePhone(got.phone)) : '',
+    phone: isUsPhone(got.phone) ? formatPhone(normalizePhone(got.phone)) : '', chatRead,
   };
   const duration = got.minutes || schedule.duration;
   const form: BookingForm = {
-    name, start: got.start, title: got.title, notes: got.notes, ...fillFrom(said, requested ?? client, lead.phone), ...choice,
+    name, start: got.start, title: got.title, notes: got.notes, ...fillFrom(said, requested ?? client), ...choice,
     end: endFrom(got.start, duration), message: confirmation(firstNameOf(name), got.start).en,
   };
   return {

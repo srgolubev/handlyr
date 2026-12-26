@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isBookable, lastActivity, tabOf, type Lead, type LeadData, type LeadTab, type TtEnv } from '@/lib/admin/leads';
 import { PROFILES, profileOf, type ProfileId } from '@/lib/admin/rules';
 import type { Booked } from '@/lib/admin/booking';
-import type { BookingForm } from '@/lib/admin/bookingForm';
+import type { BookingForm, Said } from '@/lib/admin/bookingForm';
 import { call } from '../api';
 import Icon from '../Icon';
 import Sheet from '../Sheet';
@@ -204,10 +204,10 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   }
 
   /** Pressing again is always safe: the site checks first what was already done. */
-  async function book(id: string, form: BookingForm, seen: string, read: string): Promise<Booked> {
+  async function book(id: string, form: BookingForm, seen: string, read: string, said?: Said): Promise<Booked> {
     setNotice('');
     const res = await fetch(`/api/admin/leads/${id}/booking`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ form, seen, read }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ form, seen, read, said }),
     }).catch(() => null);
     const body = await res?.json().catch(() => null);
     if (!res?.ok || !body) throw new Error(body?.error || 'Сайт не ответил. Нажмите кнопку ещё раз, проверю, что уже создано.');

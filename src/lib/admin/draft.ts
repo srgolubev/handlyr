@@ -3,6 +3,7 @@ import { askJson } from './ai';
 import { AiError, type Part } from './aiError';
 import type { AiModel } from './aiModels';
 import { isUsPhone, LIMITS, nameOf, type BookingForm } from './bookingForm';
+import { normalizePhone } from './contacts';
 import { autoPrompt, BOOKING_PROMPT, systemPrompt } from './draftRules';
 import { isPhoto, type Lead } from './leads';
 import { customerWords, fillTimes, IN_DRAFT, slotList, timeFlaws, visitLabel, type BookedVisit } from './offer';
@@ -167,6 +168,12 @@ function visitMinutes(value: unknown): number {
   return minutes >= SHORTEST_VISIT && minutes <= LONGEST_VISIT ? Math.ceil(minutes / 30) * 30 : 0;
 }
 
+/** Whether the customer wrote this number: the AI may take the business's, or make one up. */
+function isWritten(phone: string, lead: Lead): boolean {
+  const texts = [lead.description, ...lead.details.map((d) => d.answer), ...lead.messages.filter((m) => m.from === 'customer').map((m) => m.text)];
+  return texts.some((text) => text.replace(/[^\p{L}\d]/gu, '').includes(normalizePhone(phone)));
+}
+
 const inNewYork = (iso: string) =>
   new Date(iso).toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'full', timeStyle: 'short' });
 
@@ -196,7 +203,7 @@ export async function extractBooking(lead: Lead, model: AiModel): Promise<Extrac
   const answered = lead.messages.some((m) => m.from === 'business');
   return {
     ...said,
-    phone: isUsPhone(said.phone) ? said.phone : '',
+    phone: isUsPhone(said.phone) && isWritten(said.phone, lead) ? said.phone : '',
     state: /^[a-z]{2}$/i.test(said.state) ? said.state.toUpperCase() : '',
     zip: /^\d{5}(-\d{4})?$/.test(said.zip) ? said.zip : '',
     start: answered && (nyMoment(said.start) ?? 0) > Date.now() ? said.start : '',

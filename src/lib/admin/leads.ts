@@ -1,7 +1,7 @@
 // Thumbtack leads, shared by the admin page and the API.
 // Event format: the "webhooks" section of https://api.thumbtack.com/docs/thumbtack_api_latest.json
 
-import type { BookingForm } from './bookingForm';
+import type { BookingForm, Said } from './bookingForm';
 import type { ProfileId } from './rules';
 
 /** Staging is Thumbtack's sandbox. */
@@ -68,6 +68,8 @@ export interface Booking {
   at: string;
   /** What the owner last pressed the button with. */
   form?: BookingForm;
+  /** What the chat said about the address and phone. Missing in bookings from before it was kept. */
+  said?: Said;
   /** The step that was started and has no answer yet. */
   pending?: 'client' | 'property' | 'job' | 'visit';
   /** When that step began. */

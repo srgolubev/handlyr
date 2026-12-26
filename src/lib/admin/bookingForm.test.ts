@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 import {
-  addressNote, bookingErrors, confirmation, endFrom, endOn, fillFrom, fixedFields, followVisit, hasToPick, matchRequests, parseBooking, readForm, refill, replacesRelay, typedFields,
-  type BookingForm, type Card, type JobberRequest, type Said,
+  addressNote, bookingErrors, foreignPhones, confirmation, endFrom, endOn, fillFrom, fixedFields, followVisit, hasToPick, matchRequests, parseBooking, readForm, readSaid, refill, replacesRelay, saidWith, typedFields,
+  type BookingForm, type Card, type Choice, type Contact, type JobberRequest, type Said,
 } from './bookingForm';
 import { isBookable, type Booking, type Lead } from './leads';
 
@@ -18,7 +18,7 @@ const form: BookingForm = {
   start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Shelves', notes: '', requestId: '', clientId: '', message: '',
 };
 const request = (id: string, extra: Partial<JobberRequest> = {}): JobberRequest =>
-  ({ id, clientId: `client-${id}`, name: 'Robin Other', phones: [], title: 'Request', createdAt: '2026-12-26T17:05:00Z', places: [], more: false, ...extra });
+  ({ id, clientId: `client-${id}`, name: 'Robin Other', phones: [], title: 'Request', createdAt: '2026-12-26T17:05:00Z', own: [], places: [], more: false, ...extra });
 
 const other = request('other');
 const samePhone = request('phone', { phones: ['+12125550101'], createdAt: '2026-12-22T17:00:00Z' });
@@ -176,44 +176,76 @@ const NOWHERE = { street: '', apt: '', city: '', state: '', zip: '' };
 const RELAY = '(212) 555-0101';
 const home = { street: '5 Example St', apt: '2', city: 'Testville', state: 'NY', zip: '11201' };
 const work = { street: '7 Other St', apt: '', city: 'Otherville', state: 'NJ', zip: '07001' };
-const card = (places: Card['places'], phones: string[] = [], more = false): Card => ({ name: 'Alex Sample', phones, places, more });
-const said = (extra: Partial<Said> = {}): Said => ({ ...NOWHERE, phone: '', ...extra });
+const card = (places: Card['places'], phones: string[] = [], more = false): Card =>
+  ({ name: 'Alex Sample', phones, own: phones.map((p) => p.replace(/^\+1|\D/g, '')).filter((p) => p !== '2125550101'), places, more });
+const contact = (extra: Partial<Contact> = {}): Contact => ({ ...NOWHERE, phone: '', ...extra });
+const said = (extra: Partial<Said> = {}): Said => ({ ...contact(), chatRead: true, ...extra });
+const [NEW, A, B]: Choice[] = ['', 'a', 'b'].map((clientId) => ({ requestId: '', clientId }));
+/** What the form was opened with, for client A. */
+const opened = (known: Said | null, shown: Contact, choice = A) => ({ said: known, form: { ...form, ...shown, ...choice } });
 
 test('the phone is what the customer wrote, else the only other one in the card, never the one from Thumbtack', () => {
-  const phone = (written: string, phones: string[]) => fillFrom(said({ phone: written }), card([], phones), RELAY).phone;
+  const phone = (written: string, phones: string[]) => fillFrom(said({ phone: written }), card([], phones)).phone;
   assert.equal(phone('(212) 555-0142', ['+12125550101', '+12125550177']), '(212) 555-0142');
   assert.equal(phone('', ['+12125550101', '+12125550177']), '(212) 555-0177');
   assert.equal(phone('', ['+12125550177', '(212) 555-0177']), '(212) 555-0177');
   assert.equal(phone('', ['+12125550101']), '');
   assert.equal(phone('', ['+12125550177', '+12125550178']), '');
-  assert.equal(fillFrom(said(), undefined, RELAY).phone, '');
+  assert.equal(fillFrom(said(), undefined).phone, '');
 });
 
 test('another client brings another address and phone, but what the owner typed stays', () => {
   const first = card([home], ['+12125550177']);
   const second = card([work], ['+12125550178']);
-  const shown = fillFrom(said(), first, RELAY);
+  const shown = fillFrom(said(), first);
   assert.deepEqual(shown, { ...home, phone: '(212) 555-0177' });
-  assert.deepEqual(refill(said(), shown, new Set(), second, RELAY), { ...work, phone: '(212) 555-0178' });
-  assert.deepEqual(refill(said(), shown, new Set(), undefined, RELAY), said()); // a new client has neither
+  const draft = opened(said(), shown);
+  assert.deepEqual(refill(draft, shown, new Set(), B, second), { ...work, phone: '(212) 555-0178' });
+  assert.deepEqual(refill(draft, shown, new Set(), NEW, undefined), contact()); // a new client has neither
 
-  // Nothing of the second client's address is mixed into the one the owner typed.
+  // Nothing of the second client's address is mixed into the one the owner typed, and nothing of the first's on the way back.
   const typed = { ...shown, street: '9 Sample Ave', phone: '(212) 555-0143' };
-  assert.deepEqual(refill(said(), typed, new Set(['street', 'phone']), second, RELAY), said({ street: '9 Sample Ave', phone: '(212) 555-0143' }));
-  assert.deepEqual(refill(said(), { ...shown, apt: '' }, new Set(['apt']), first, RELAY), { ...home, apt: '', phone: '(212) 555-0177' }); // emptied on purpose
+  const alone = contact({ street: '9 Sample Ave', phone: '(212) 555-0143' });
+  assert.deepEqual(refill(draft, typed, new Set(['street', 'phone']), B, second), alone);
+  assert.deepEqual(refill(draft, alone, new Set(['street', 'phone']), A, first), alone);
+  assert.deepEqual(refill(draft, { ...shown, apt: '' }, new Set(['apt']), A, first), { ...home, apt: '', phone: '(212) 555-0177' }); // emptied on purpose
   // What the customer said is stronger than any card.
-  const chat = said({ ...home, phone: '(212) 555-0142' });
-  assert.deepEqual(refill(chat, chat, new Set(), second, RELAY), chat);
+  const chat = contact({ ...home, phone: '(212) 555-0142' });
+  assert.deepEqual(refill(opened(said(chat), chat), chat, new Set(), B, second), chat);
 });
 
 test('a street the owner emptied is filled again, and is not theirs any more', () => {
   const [first, second] = [card([home]), card([work])];
-  const emptied = { ...said(home), street: '' };
-  const typed = typedFields(new Set(['street', 'apt']), emptied);
-  assert.deepEqual([...typed], ['apt']);
-  const refilled = refill(said(), emptied, typedFields(new Set(['street']), emptied), first, RELAY);
+  const draft = opened(said(), contact(home));
+  const emptied = contact({ ...home, street: '' });
+  assert.deepEqual([...typedFields(new Set(['street', 'apt']), emptied)], ['apt']);
+  const refilled = refill(draft, emptied, typedFields(new Set(['street']), emptied), A, first);
   assert.equal(refilled.street, home.street);
-  assert.deepEqual(refill(said(), refilled, typedFields(new Set(), refilled), second, RELAY), said(work));
+  assert.deepEqual(refill(draft, refilled, typedFields(new Set(), refilled), B, second), contact(work));
+});
+
+test('when it is not known what the chat said, another client gets nothing of the first, and nothing by itself', () => {
+  const [first, second] = [card([home], ['+12125550177']), card([work], ['+12125550178'])];
+  const shown = contact({ ...home, phone: '(212) 555-0177' });
+  const draft = opened(null, shown);
+  for (const [choice, its] of [[B, second], [NEW, undefined]] as const) {
+    assert.deepEqual(refill(draft, shown, new Set(), choice, its), contact());
+    assert.deepEqual(refill(draft, { ...shown, phone: '(212) 555-0143' }, new Set(['phone']), choice, its), contact({ phone: '(212) 555-0143' }));
+  }
+  assert.deepEqual(refill(draft, contact(), new Set(), A, first), shown); // back to what was saved
+  assert.equal(hasToPick(null, second), true); // so the address is one press away
+  assert.equal(hasToPick(null, card([])), false);
+});
+
+test('what the chat said is kept with the booking, and what the owner typed counts as said', () => {
+  const heard = said({ ...home, phone: '(212) 555-0142' });
+  assert.deepEqual(saidWith(heard, contact({ ...home, street: '9 Sample Ave', apt: '', phone: '' }), new Set(['street', 'apt', 'phone'])),
+    { ...heard, street: '9 Sample Ave', apt: '' }); // a phone taken out is still what the customer wrote
+  assert.deepEqual(saidWith(heard, contact(work), new Set()), heard); // from a card
+  assert.equal(saidWith(null, contact(home), new Set(['street'])), undefined);
+  assert.deepEqual(readSaid({ ...heard, extra: 1 }), heard);
+  for (const v of [null, 'x', {}, { ...heard, city: 5 }, { ...heard, zip: '1'.repeat(11) }]) assert.equal(readSaid(v), undefined);
+  assert.equal(readSaid({ ...heard, chatRead: 'yes' })?.chatRead, false);
 });
 
 test('the owner picks an address when the client has several, or the only one contradicts', () => {
@@ -248,4 +280,19 @@ test('the form knows when the number from Thumbtack will be replaced', () => {
   assert.equal(replacesRelay(both, RELAY, RELAY), false);
   assert.equal(replacesRelay(both, '(212) 555-0142', ''), false);
   assert.equal(replacesRelay(undefined, '(212) 555-0142', RELAY), false);
+});
+
+test("another lead's number is nobody's own", () => {
+  const leads = [lead, { ...lead, id: '2', phone: '+1 212 555 0177' }, { ...lead, id: '3' }, { ...lead, id: '4', phone: '' }];
+  assert.deepEqual([...foreignPhones(lead, leads)], ['2125550177']); // the same number on two leads is still this one's
+  const shared = { ...card([], ['+12125550101', '+12125550177']), own: [] };
+  assert.equal(fillFrom(said(), shared).phone, '');
+  assert.equal(replacesRelay(shared, '(212) 555-0177', RELAY), false);
+  assert.equal(replacesRelay(shared, '(212) 555-0142', RELAY), true);
+});
+
+test('the likely requests are counted', () => {
+  assert.equal(matchRequests(lead, [other]).likely, 0);
+  assert.equal(matchRequests(lead, [samePhone, other]).likely, 1);
+  assert.equal(matchRequests(lead, [sameNameA, sameNameB]).likely, 2);
 });

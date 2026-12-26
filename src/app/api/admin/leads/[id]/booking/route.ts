@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { book } from '@/lib/admin/booking';
-import { parseBooking } from '@/lib/admin/bookingForm';
+import { parseBooking, readSaid } from '@/lib/admin/bookingForm';
 import { jobberReady } from '@/lib/admin/jobberApi';
 import { readLeads } from '@/lib/admin/leadStore';
 import { isBookable } from '@/lib/admin/leads';
@@ -21,5 +21,5 @@ export const POST = (req: Request, { params }: Ctx) => adminRoute(req, async (en
   const form = parseBooking(body?.form, lead.booking);
   if (typeof form === 'string') return bad(form);
   const [seen, read] = [body.seen, body.read].map((v) => (typeof v === 'string' ? v : ''));
-  return NextResponse.json(await book(id, form, seen, read));
+  return NextResponse.json(await book(id, form, seen, read, readSaid(body.said)));
 });

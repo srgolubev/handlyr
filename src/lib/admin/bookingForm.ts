@@ -112,6 +112,8 @@ export function parseBooking(v: unknown, saved?: Booking): BookingForm | string 
 export interface Card {
   name: string;
   phones: string[];
+  /** The ones that may be the customer's own, ten digits: not from Thumbtack. */
+  own: string[];
   places: Place[];
   /** It has more addresses than were read. */
   more: boolean;
@@ -132,44 +134,79 @@ export const nameOf = (lead: Lead) => (lead.name === NAMELESS ? '' : lead.name);
 
 const NEAR = 60 * MINUTE;
 
-/** The requests with the likely ones first, and the one that is clearly this lead's: the only one that matches at all. */
-export function matchRequests(lead: Lead, all: JobberRequest[]): { list: JobberRequest[]; chosen: string } {
-  const phone = normalizePhone(lead.phone);
-  const name = sameText(nameOf(lead));
-  const byPhone = all.filter((r) => phone && r.phones.some((p) => normalizePhone(p) === phone));
-  const byName = all.filter((r) => name && sameText(r.name) === name
-    && Math.abs(Date.parse(r.createdAt) - Date.parse(lead.createdAt)) <= NEAR);
-  const likely = all.filter((r) => byPhone.includes(r) || byName.includes(r));
-  const newest = [...all].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  return {
-    list: [...newest.filter((r) => likely.includes(r)), ...newest.filter((r) => !likely.includes(r))],
-    chosen: likely.length === 1 ? likely[0].id : '',
-  };
+/** How far from the lead its request in Jobber may have been created. */
+export const AROUND = 7 * DAY;
+
+/** Whether this may be the lead's own request: Thumbtack's number, or the name within the hour. */
+export function isLikely(lead: Lead, r: Pick<JobberRequest, 'name' | 'phones' | 'createdAt'>): boolean {
+  const [phone, name] = [normalizePhone(lead.phone), sameText(nameOf(lead))];
+  const away = Math.abs(Date.parse(r.createdAt) - Date.parse(lead.createdAt));
+  return (phone !== '' && away <= AROUND && r.phones.some((p) => normalizePhone(p) === phone)) || (name !== '' && away <= NEAR && sameText(r.name) === name);
 }
 
-/** What is known from the chat and the lead, before looking at any card. */
-export type Said = Place & Pick<BookingForm, 'phone'>;
+/** The requests with the likely ones first, how many those are, and the one that is clearly this lead's: the only likely one. */
+export function matchRequests(lead: Lead, all: JobberRequest[]): { list: JobberRequest[]; likely: number; chosen: string } {
+  const newest = [...all].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const likely = newest.filter((r) => isLikely(lead, r));
+  return { list: [...likely, ...newest.filter((r) => !likely.includes(r))], likely: likely.length, chosen: likely.length === 1 ? likely[0].id : '' };
+}
 
-/** The address and phone for this client. What the customer said goes first, `relay` is Thumbtack's number. */
-export function fillFrom(said: Said, card: Card | undefined, relay: string): Said {
-  const { phone, ...place } = said;
-  const others = new Set(card?.phones.map(normalizePhone).filter((p) => isUsPhone(p) && p !== normalizePhone(relay)));
-  return { ...fillPlace(place, card?.places ?? []), phone: phone || (others.size === 1 ? formatPhone([...others][0]) : '') };
+/** The numbers Thumbtack gave for other leads: in a client's card they aren't the customer's own. */
+export const foreignPhones = (lead: Lead, leads: Lead[]): Set<string> =>
+  new Set(leads.map((l) => normalizePhone(l.phone)).filter((p) => p && p !== normalizePhone(lead.phone)));
+
+export type Contact = Place & Pick<BookingForm, 'phone'>;
+const NO_CONTACT: Contact = { street: '', apt: '', city: '', state: '', zip: '', phone: '' };
+const CONTACT = Object.keys(NO_CONTACT) as (keyof Contact)[];
+const contactOf = (c: Contact) => Object.fromEntries(CONTACT.map((key) => [key, c[key]])) as unknown as Contact;
+
+/** What is known from the chat and the lead, before looking at any card. */
+export interface Said extends Contact {
+  /** Whether the AI has read the chat. Without it a missing phone means nothing. */
+  chatRead: boolean;
+}
+
+/** Reads what the page sends back with the form. */
+export function readSaid(v: unknown): Said | undefined {
+  const raw = (v ?? {}) as Record<string, unknown>;
+  if (CONTACT.some((key) => typeof raw[key] !== 'string' || (raw[key] as string).length > LIMITS[key])) return undefined;
+  return { ...contactOf(raw as unknown as Contact), chatRead: raw.chatRead === true };
+}
+
+/** The address and phone for this client. What the customer said goes first. */
+export function fillFrom(said: Contact, card: Card | undefined): Contact {
+  const { phone, ...place } = contactOf(said);
+  const own = new Set(card?.own);
+  return { ...fillPlace(place, card?.places ?? []), phone: phone || (own.size === 1 ? formatPhone([...own][0]) : '') };
 }
 
 /** The fields that stay the owner's. An emptied street asks for another address, any other emptied field is meant to be empty. */
-export const typedFields = (typed: ReadonlySet<string>, shown: Said): ReadonlySet<string> =>
+export const typedFields = (typed: ReadonlySet<string>, shown: Contact): ReadonlySet<string> =>
   new Set([...typed].filter((key) => key !== 'street' || shown.street.trim()));
+const keep = (shown: Contact, typed: ReadonlySet<string>): Partial<Contact> =>
+  Object.fromEntries(CONTACT.filter((key) => typed.has(key)).map((key) => [key, shown[key]]));
 
-/** The same after the owner chose another client. `typed` are the fields the owner has written in: they stay. */
-export function refill(said: Said, shown: Said, typed: ReadonlySet<string>, card: Card | undefined, relay: string): Said {
-  const kept = Object.fromEntries(Object.entries(shown).filter(([key]) => typed.has(key)));
-  return { ...fillFrom({ ...said, ...kept }, card, relay), ...kept };
+/**
+ * The address and phone after the owner chose another client. `typed` are the fields the owner has written in: they stay.
+ * The client the form was opened with gets back what it had. When it isn't known what the chat said, any other gets nothing.
+ */
+export function refill(
+  { form, said }: { form: BookingForm; said: Said | null }, shown: Contact, typed: ReadonlySet<string>, choice: Choice, card: Card | undefined,
+): Contact {
+  const kept = keep(shown, typed);
+  if (isSameChoice(form, choice) && kept.street === undefined) return { ...contactOf(form), ...kept };
+  return { ...(said ? fillFrom({ ...said, ...kept }, card) : NO_CONTACT), ...kept };
+}
+
+/** What to keep with the booking for the next time: the owner's own words count as said. */
+export function saidWith(said: Said | null, shown: Contact, typed: ReadonlySet<string>): Said | undefined {
+  const { phone, ...kept } = keep(shown, typedFields(typed, shown));
+  return said ? { ...said, ...kept, ...(phone && { phone }) } : undefined;
 }
 
 /** Whether the owner has to say which address of the card it is. */
-export const hasToPick = (said: Said, card: Card | undefined) =>
-  !said.street && Boolean(card?.places.length) && !fillPlace(said, card!.places).street;
+export const hasToPick = (said: Said | null, card: Card | undefined) =>
+  !said?.street && Boolean(card?.places.length) && !(said && fillPlace(said, card!.places).street);
 
 /** Where the address stands next to the client's card. `fromCard`: it was filled in from there. */
 export function addressNote(place: Place, card: Card | undefined, fromCard: boolean): string {
@@ -186,7 +223,9 @@ export function addressNote(place: Place, card: Card | undefined, fromCard: bool
 /** Whether booking will put this phone in the place of Thumbtack's number. */
 export function replacesRelay(card: Card | undefined, phone: string, relay: string): boolean {
   const [ours, theirs] = [phone, relay].map(normalizePhone);
-  return isUsPhone(ours) && theirs !== '' && ours !== theirs && Boolean(card?.phones.some((p) => normalizePhone(p) === theirs));
+  const isIn = (phone: string) => Boolean(card?.phones.some((p) => normalizePhone(p) === phone));
+  // A number of another lead is no reason to take this one out.
+  return isUsPhone(ours) && theirs !== '' && ours !== theirs && isIn(theirs) && (!isIn(ours) || card!.own.includes(ours));
 }
 
 /** The end of a visit that takes this many minutes. */
