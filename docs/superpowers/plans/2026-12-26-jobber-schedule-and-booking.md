@@ -121,6 +121,9 @@ Checked in GraphiQL on 2026-12-26, version `2026-11-26`, queries only.
 - `jobCreate(input: { propertyId!, requestId, title, instructions, invoicing!, scheduling: { createVisits!, notifyTeam! } })`. Recent jobs use `invoicing: { invoicingType: FIXED_PRICE, invoicingSchedule: ON_COMPLETION }`.
 - `visitCreate(jobId, input: { visits: [{ title, instructions, schedule: { startAt: { date!, time, timezone! }, endAt, notifyTeam, teamMemberIdsToAssign } }] })` returns `createdVisits`.
 - Every result has `userErrors`.
+- Input types, checked by introspection, no mutation run: `ClientCreateInput!`, `ClientEditInput!`, `PropertyCreateInput!`, `JobCreateAttributes!`, `VisitCreateInput!`; ids are `EncodedId!`. `ISO8601Time` looks like `09:00:00.000000000`. `country` is a plain string.
+- `request(id)`, `client(id)`, `job(id)`, `clients(filter: { createdAt: { after } })`, `Client.clientProperties`, `Client.jobs`, `Job.visits`, `Job.property`, `Job.request` and `Job.jobberWebUri` (under `https://secure.getjobber.com/`) work as `booking.ts` uses them. Each query took under 0.4 s and reserves up to about 600 points.
+- Still open until the live try: whether `visitCreate` accepts our time and country values, and whether Jobber messages the client itself.
 
 ### Task 3: Settings and free start times
 
