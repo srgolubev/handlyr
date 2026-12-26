@@ -17,8 +17,10 @@ The owner answers Thumbtack leads in `/admin/leads`, but the schedule is in Jobb
 - Our code, not the AI, works out the free start times. The AI gets only that list: no names, addresses or titles from the calendar.
 - Works for drafts and automatic replies, for both businesses, since one person does the work.
 - The AI offers up to three start times from the list, when a visit is the natural next step. If the customer asks for a time that isn't free, it offers the nearest free ones.
+- Automatic replies (the first two) offer a time only when the job is completely clear and nothing needs asking. Otherwise they ask, and name no time. After those two replies, times are offered only in drafts. Automatic reminders never offer a time. (Owner's rule, 2026-12-26.)
+- The AI never writes an offered time itself: it returns ids from the list and puts `{times}` where they belong, and the code writes them out. Any other day or time in the text must be the customer's own, and an automatic reply must then say that it still needs confirming.
 - When the customer agrees, the AI says the owner will confirm, and hands the lead over, as it does now.
-- Before an automatic reply leaves, the code reads Jobber again. Every time in the reply must be on the free list or have been named by the customer. Otherwise it isn't sent and the lead goes to the owner.
+- Before an automatic reply with offered times leaves, the code reads Jobber again. If one of them isn't free any more, it isn't sent and the lead goes to the owner.
 - If Jobber doesn't answer within 3 seconds, replies work as today, without offering times.
 
 Settings, one set for both businesses, editable in the admin. The hours are the owner's, the other defaults are the builder's proposal:

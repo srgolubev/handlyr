@@ -198,6 +198,8 @@ assert.equal((await readBusy(from, to)).length, 3); // two pages; an item withou
 
 ### Task 5: Offer free times in replies
 
+> Changed on 2026-12-26 after review and by the owner's rule: see "1. Free times in replies" in the spec. The code writes the times in place of `{times}`, and automatic replies offer them only for a completely clear job. Where the steps below differ, the spec wins.
+
 **Files:**
 - Create: `offer.ts`
 - Modify: `draft.ts`, `draftRules.ts`, `autopilot.ts`, `trial.ts`, `src/app/api/admin/leads/[id]/draft/route.ts`, `src/app/admin/leads/LeadList.tsx`, `Chat.tsx`
