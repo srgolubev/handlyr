@@ -107,6 +107,21 @@ The schema below came from unofficial documentation. Later tasks depend on this 
 
 - [ ] **Step 4: Commit** `Plan: confirmed Jobber API`.
 
+### Confirmed API
+
+Checked in GraphiQL on 2026-12-26, version `2026-11-26`, queries only.
+
+- `scheduledItems(first, after, filter: { occursWithin: { startAt, endAt }, includeUnassigned })` returns `Visit`, `Task`, `Event`, `Assessment`, `InvoiceReminder` and `QuoteReminder`. The two reminders are all-day notes about money, not time: leave them out.
+- The other four have `property { address { street1 city province postalCode } }` (nullable except on `Visit`) and `isComplete`. Completed items come without asking.
+- `startAt` and `endAt` are UTC. An all-day item runs from New York midnight to 23:59:59 of the same New York day.
+- `user` without an id is the signed-in user.
+- 40 days of calendar with `first: 100` reserve about 1,900 points of 10,000 and use about 660; 500 come back each second.
+- `requests(filter: { createdAt: { after } })`: `source` is `Thumbtack` for its leads. The phone is in `client.phones { number normalizedPhoneNumber }`, the latter as `+1` and ten digits; `Request.phone` is empty for them and `property` usually is too.
+- `clientCreate(input: { firstName, lastName, phones: [{ number, primary, smsAllowed }] })`, `clientEdit(clientId, input: { phonesToAdd })`, `propertyCreate(clientId, input: { properties: [{ address: { street1, street2, city, province, postalCode, country } }] })`. Results: `client`, `client`, `properties`.
+- `jobCreate(input: { propertyId!, requestId, title, instructions, invoicing!, scheduling: { createVisits!, notifyTeam! } })`. Recent jobs use `invoicing: { invoicingType: FIXED_PRICE, invoicingSchedule: ON_COMPLETION }`.
+- `visitCreate(jobId, input: { visits: [{ title, instructions, schedule: { startAt: { date!, time, timezone! }, endAt, notifyTeam, teamMemberIdsToAssign } }] })` returns `createdVisits`.
+- Every result has `userErrors`.
+
 ### Task 3: Settings and free start times
 
 **Files:**
@@ -173,9 +188,9 @@ assert.equal((await readBusy(from, to)).length, 3); // two pages; an item withou
 
 - [ ] **Step 2: Run** `npm test`. Expected: FAIL.
 
-- [ ] **Step 3: Implement `travel.ts`**: POST `https://routes.googleapis.com/directions/v2:computeRoutes`, field mask `routes.duration`, `travelMode: DRIVE`. "from" departs at the visit's end, "to" departs one hour before the visit starts; a departure already past uses now. Cache for 24 hours in memory by both places and departure hour. Count requests per month in `travel-usage.json`; at 4,500 stop asking.
+- [ ] **Step 3: Implement `travel.ts`**: POST `https://routes.googleapis.com/directions/v2:computeRoutes`, field mask `routes.duration,fallbackInfo` (an answer with `fallbackInfo` may ignore traffic: treat it as unknown), `travelMode: DRIVE`. "from" departs at the visit's end, "to" departs one hour before the visit starts; a departure already past uses now. Cache for 24 hours in memory by both places and departure hour. Count requests per month in `travel-usage.json`; at 4,500 stop asking.
 
-- [ ] **Step 4: Implement `calendar.ts`**: `includeUnassigned: true`, from New York midnight today to the horizon, 3 seconds in all, up to 5 pages. More pages than that count as a failure, never as free time. Log a failure without details.
+- [ ] **Step 4: Implement `calendar.ts`**: `includeUnassigned: true`, without `InvoiceReminder` and `QuoteReminder`, from New York midnight today to the horizon, 3 seconds in all, up to 5 pages. More pages than that count as a failure, never as free time. Log a failure without details.
 
 - [ ] **Step 5: Update the privacy page**: in the providers list, "Google Maps Platform: driving time to your address or ZIP code".
 
