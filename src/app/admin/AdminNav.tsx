@@ -3,6 +3,7 @@ import Link from 'next/link';
 const PAGES = [
   { href: '/admin/leads', label: 'Лиды' },
   { href: '/admin', label: 'Просьбы об отзыве' },
+  { href: '/admin/settings', label: 'Настройки' },
 ];
 
 export default function AdminNav({ current }: { current: string }) {

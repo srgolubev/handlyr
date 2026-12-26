@@ -6,3 +6,5 @@ export const when = (iso: string) =>
 
 export const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString('ru-RU', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+
+export const day = (iso: string) => new Date(iso).toLocaleDateString('ru-RU', { timeZone: TZ, day: 'numeric', month: 'long' });

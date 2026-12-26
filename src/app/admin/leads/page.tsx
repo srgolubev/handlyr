@@ -1,7 +1,9 @@
 import type { Metadata } from 'next';
 import { isSignedIn } from '@/lib/admin/auth';
 import { isConnected, readLeads, WEBHOOK_USER } from '@/lib/admin/leadStore';
-import { canDraft } from '@/lib/admin/draft';
+import { hasClaude } from '@/lib/admin/claude';
+import { isReady } from '@/lib/admin/rules';
+import { readSettings } from '@/lib/admin/settingsStore';
 import { hasKeys, isAuthorized, webhookUrl } from '@/lib/admin/thumbtackApi';
 import AdminNav from '../AdminNav';
 import LoginForm from '../LoginForm';
@@ -18,6 +20,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
   const query = await searchParams;
   const env = query.env === 'staging' ? 'staging' : 'production';
   const signedIn = await isSignedIn();
+  const settings = await readSettings();
   return (
     <main lang="ru" className="min-h-[100svh] bg-neutral-50 text-text-dark">
       {signedIn ? (
@@ -26,7 +29,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
           <LeadList
             key={env} env={env} initial={await readLeads(env)}
             connected={await isConnected(env)} webhookUser={WEBHOOK_USER} webhookUrl={webhookUrl(env)}
-            hasKeys={hasKeys(env)} authorized={await isAuthorized(env)} drafting={canDraft()} result={typeof query.api === 'string' ? query.api : ''}
+            hasKeys={hasKeys(env)} authorized={await isAuthorized(env)} claude={hasClaude()} ready={{ handlyr: isReady(settings.handlyr.current), computer: isReady(settings.computer.current) }} result={typeof query.api === 'string' ? query.api : ''}
           />
         </>
       ) : (

@@ -54,7 +54,7 @@ export function importLead(env: TtEnv, lead: Extract<LeadEvent, { kind: 'lead' }
 }
 
 export function updateLead(env: TtEnv, id: string, change: {
-  status?: LeadStatus; lostBy?: Lead['lostBy']; unsent?: boolean; answered?: true; messages?: Message[];
+  status?: LeadStatus; lostBy?: Lead['lostBy']; unsent?: boolean; answered?: true; messages?: Message[]; rules?: Lead['rules'];
 }): Promise<Lead | null> {
   const data = dataFiles[env];
   return data.locked(async () => {
@@ -70,8 +70,26 @@ export function updateLead(env: TtEnv, id: string, change: {
       messages: mergeMessages(lead.messages, change.messages ?? []),
       ...(change.status && { status: change.status, statusAt: new Date().toISOString(), lostBy: change.lostBy }),
       unsent: change.unsent ?? lead.unsent,
+      rules: change.rules ?? lead.rules,
       answeredAt: handled ? new Date().toISOString() : lead.answeredAt,
     });
+    await data.write({ ...all, leads: all.leads.map((l) => (l === lead ? next : l)) });
+    return next;
+  });
+}
+
+/** Keeps translations by message id; `REQUEST` in translate.ts is the request itself. */
+export function saveTranslations(env: TtEnv, id: string, done: Record<string, string>, requestKey: string): Promise<Lead | null> {
+  const data = dataFiles[env];
+  return data.locked(async () => {
+    const all = await data.read();
+    const lead = all.leads.find((l) => l.id === id);
+    if (!lead) return null;
+    const next: Lead = {
+      ...lead,
+      descriptionRu: done[requestKey] ?? lead.descriptionRu,
+      messages: lead.messages.map((m) => (m.id in done ? { ...m, ru: done[m.id] } : m)),
+    };
     await data.write({ ...all, leads: all.leads.map((l) => (l === lead ? next : l)) });
     return next;
   });

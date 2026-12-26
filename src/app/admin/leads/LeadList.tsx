@@ -1,13 +1,17 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { lastActivity, tabOf, type Lead, type LeadData, type LeadTab, type TtEnv } from '@/lib/admin/leads';
+import { PROFILES, profileOf, type ProfileId } from '@/lib/admin/rules';
 import { call } from '../api';
 import Account from './Account';
+import Chat, { type LeadChange } from './Chat';
 import Connection from './Connection';
 import { when } from './format';
 import Import from './Import';
-import LeadCard, { type LeadChange } from './LeadCard';
+import LeadCard from './LeadCard';
+import { useTranslation } from './translation';
 
 type Tab = LeadTab | 'reviews';
 const TABS: Record<Tab, { label: string; hint: string }> = {
@@ -22,7 +26,7 @@ const TABS: Record<Tab, { label: string; hint: string }> = {
 
 const PAGE = 50;
 
-export default function LeadList({ env, initial, connected, webhookUser, webhookUrl, hasKeys, authorized, drafting, result }: {
+export default function LeadList({ env, initial, connected, webhookUser, webhookUrl, hasKeys, authorized, claude, ready, result }: {
   env: TtEnv;
   initial: LeadData;
   connected: boolean;
@@ -31,19 +35,22 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   hasKeys: boolean;
   /** Signed in to the Thumbtack API, so replies can be sent from here. */
   authorized: boolean;
-  /** Claude can suggest replies. */
-  drafting: boolean;
+  /** Claude can suggest replies and translate. */
+  claude: boolean;
+  /** Businesses whose reply settings are filled in. */
+  ready: Record<ProfileId, boolean>;
   /** How the last Thumbtack sign-in ended. */
   result: string;
 }) {
   const [data, setData] = useState(initial);
   const [tab, setTab] = useState<Tab>('reply');
+  const [business, setBusiness] = useState<ProfileId | ''>('');
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(PAGE);
   const [stale, setStale] = useState('');
   // Shown over the page: the card itself has moved to another tab by then.
   const [notice, setNotice] = useState('');
-  // Kept here: a card is rebuilt when a new message moves it to another tab.
+  // Kept here, so leaving a chat doesn't lose what was typed.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [suggested, setSuggested] = useState<Record<string, { reply: string; russian: string }>>({});
   /** Counts replies per lead, so a suggestion that comes after a reply is dropped. */
@@ -51,6 +58,32 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   const suffix = `?env=${env}`;
 
   const seen = useRef('');
+  const translated = useTranslation() && claude;
+
+  // The open chat is in the address, so the phone's back button closes it.
+  const params = useSearchParams();
+  const opened = data.leads.find((l) => l.id === params.get('lead'));
+  const isOpen = Boolean(opened);
+  const listScroll = useRef<number | null>(null);
+  const hrefOf = (id: string) => `/admin/leads?${env === 'staging' ? 'env=staging&' : ''}lead=${encodeURIComponent(id)}`;
+
+  function openChat(id: string) {
+    listScroll.current = window.scrollY;
+    setNotice('');
+    window.history.pushState(null, '', hrefOf(id));
+  }
+
+  function closeChat() {
+    // Without a remembered place the chat was opened by a link, and there is no list to go back to.
+    if (listScroll.current !== null) window.history.back();
+    else window.history.replaceState(null, '', env === 'staging' ? '/admin/leads?env=staging' : '/admin/leads');
+  }
+
+  useLayoutEffect(() => {
+    if (isOpen || listScroll.current === null) return;
+    window.scrollTo({ top: listScroll.current, behavior: 'instant' });
+    listScroll.current = null;
+  }, [isOpen]);
 
   // Pick up new leads while the page is open.
   useEffect(() => {
@@ -75,29 +108,39 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     };
   }, [env]);
 
+  const leads = useMemo(() => (business ? data.leads.filter((l) => profileOf(l) === business) : data.leads), [data, business]);
+  const businesses = PROFILES.filter((p) => data.leads.some((l) => profileOf(l) === p.id));
+
   const counts = useMemo(() => {
     const n: Record<Tab, number> = { reply: 0, waiting: 0, booked: 0, done: 0, lost: 0, archived: 0, reviews: data.reviews.length };
-    data.leads.forEach((l) => n[tabOf(l)]++);
+    leads.forEach((l) => n[tabOf(l)]++);
     return n;
-  }, [data]);
+  }, [data.reviews.length, leads]);
 
   const q = query.trim().toLowerCase();
   const digits = q.replace(/\D/g, '');
-  const shown = data.leads
+  const shown = leads
     .filter((l) => (q
       ? `${l.name} ${l.category} ${l.address}`.toLowerCase().includes(q) || (digits.length > 2 && l.phone.replace(/\D/g, '').includes(digits))
       : tabOf(l) === tab))
     .sort((a, b) => lastActivity(b).localeCompare(lastActivity(a)));
   const showReviews = !q && tab === 'reviews';
 
-  const replace = (lead: Lead) => setData((d) => ({ ...d, leads: d.leads.map((l) => (l.id === lead.id ? lead : l)) }));
+  const replace = useCallback((lead: Lead) => setData((d) => ({ ...d, leads: d.leads.map((l) => (l.id === lead.id ? lead : l)) })), []);
 
   async function update(id: string, change: LeadChange) {
     setNotice('');
     const { lead, problem } = await call<{ lead: Lead; problem?: string }>(`/api/admin/leads/${id}${suffix}`, 'PATCH', change);
     replace(lead);
     if (problem) setNotice(`${lead.name}: в админке статус сохранён, в Thumbtack нет. ${problem}`);
+    return lead;
   }
+
+  const translate = useCallback(async (id: string) => {
+    const { lead } = await call<{ lead: Lead }>(`/api/admin/leads/${id}/translate?env=${env}`, 'POST');
+    replace(lead);
+    return lead;
+  }, [env, replace]);
 
   async function importLead(id: string) {
     // Already here in full, for example when a long list is pasted again.
@@ -144,6 +187,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
 
   async function remove(id: string) {
     await call(`/api/admin/leads/${id}${suffix}`, 'DELETE');
+    closeChat();
     setData((d) => ({ ...d, leads: d.leads.filter((l) => l.id !== id), reviews: d.reviews.filter((r) => r.leadId !== id) }));
   }
 
@@ -156,7 +200,19 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   const account = hasKeys || result !== '';
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-6">
+    <>
+    {opened && (
+      <Chat
+        key={opened.id} lead={opened} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onDelete={remove}
+        onTranslate={claude ? translate : undefined}
+        api={authorized ? {
+          draft: drafts[opened.id] ?? '', onDraft: (text) => setDrafts((d) => ({ ...d, [opened.id]: text })), onLoad: loadHistory, onSend: send,
+          suggested: suggested[opened.id], onSuggest: claude ? suggest : undefined, ready,
+        } : undefined}
+      />
+    )}
+    {/* Hidden, not removed: a running import and the search stay as they were. */}
+    <div hidden={isOpen} className="mx-auto max-w-2xl px-4 py-6">
       <h1 className="font-heading text-2xl font-extrabold text-primary-800">Лиды Thumbtack</h1>
       {env === 'staging' && (
         <p className="mt-3 rounded-xl bg-primary-100 p-3 text-sm">
@@ -172,6 +228,18 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
         placeholder="Найти по имени, телефону, услуге" aria-label="Найти по имени, телефону, услуге"
         className="mt-4 min-h-12 w-full rounded-xl border border-neutral-300 bg-white px-4 text-base"
       />
+      {businesses.length > 1 && (
+        <div role="group" aria-label="Бизнес" className="mt-3 flex flex-wrap gap-x-5">
+          {[{ id: '' as const, name: 'Все' }, ...businesses].map((b) => (
+            <button
+              key={b.id} aria-pressed={business === b.id} onClick={() => { setBusiness(b.id); setLimit(PAGE); }}
+              className={`min-h-11 border-b-2 text-sm font-semibold ${business === b.id ? 'border-primary-800 text-primary-800' : 'border-transparent text-neutral-600'}`}
+            >
+              {b.name}
+            </button>
+          ))}
+        </div>
+      )}
       <nav aria-label="Статусы" className="mt-4 flex flex-wrap gap-2">
         {(Object.keys(TABS) as Tab[]).map((t) => {
           const active = !q && t === tab;
@@ -201,8 +269,8 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
           ))
           : shown.slice(0, limit).map((l) => (
             <LeadCard
-              key={l.id} lead={l} statusLabel={q ? TABS[tabOf(l)].label : ''} onUpdate={update} onDelete={remove}
-              api={authorized ? { draft: drafts[l.id] ?? '', onDraft: (text) => setDrafts((d) => ({ ...d, [l.id]: text })), onOpen: loadHistory, onSend: send, suggested: suggested[l.id], onSuggest: drafting ? suggest : undefined } : undefined}
+              key={l.id} lead={l} statusLabel={q ? TABS[tabOf(l)].label : ''} translated={translated}
+              href={hrefOf(l.id)} onOpen={() => openChat(l.id)}
             />
           ))}
       </ul>
@@ -211,14 +279,15 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
       )}
       {(showReviews ? !data.reviews.length : !shown.length) && <p className="py-10 text-center text-neutral-600">Здесь пусто</p>}
       {data.lastEventAt && connection}
+      {authorized && <Import onImport={importLead} />}
+      {authorized && <Account env={env} authorized result={result} />}
+    </div>
       {notice && (
         <div role="alert" className="fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-xl items-center gap-3 rounded-xl bg-primary-800 p-4 text-sm text-white">
           <p className="flex-1">{notice}</p>
           <button onClick={() => setNotice('')} className="min-h-11 px-2 font-semibold underline underline-offset-4">Закрыть</button>
         </div>
       )}
-      {authorized && <Import onImport={importLead} />}
-      {authorized && <Account env={env} authorized result={result} />}
-    </div>
+    </>
   );
 }

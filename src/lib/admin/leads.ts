@@ -1,6 +1,8 @@
 // Thumbtack leads, shared by the admin page and the API.
 // Event format: the "webhooks" section of https://api.thumbtack.com/docs/thumbtack_api_latest.json
 
+import type { ProfileId } from './rules';
+
 /** Staging is Thumbtack's sandbox. */
 export type TtEnv = 'production' | 'staging';
 
@@ -19,6 +21,8 @@ export interface Message {
   text: string;
   sentAt: string;
   attachments: Attachment[];
+  /** Russian translation. */
+  ru?: string;
 }
 
 export interface Lead {
@@ -30,6 +34,7 @@ export interface Lead {
   phone: string;
   category: string;
   description: string;
+  descriptionRu?: string;
   address: string;
   details: { question: string; answer: string }[];
   /** Times the customer proposed or booked: ISO start and, when known, end. */
@@ -48,6 +53,8 @@ export interface Lead {
   lostBy?: 'customer' | 'pro';
   /** Thumbtack hasn't accepted the current status yet. */
   unsent?: boolean;
+  /** Whose reply rules the owner chose for this lead. */
+  rules?: ProfileId;
 }
 
 /** The status in Thumbtack's words. The customer may see it in their chat too. */
@@ -74,7 +81,7 @@ export interface LeadData {
 export const emptyLeadData = (): LeadData => ({ leads: [], reviews: [], lastEventAt: '' });
 
 export type LeadEvent =
-  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt' | 'statusAt' | 'lostBy' | 'unsent'> }
+  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt' | 'statusAt' | 'lostBy' | 'unsent' | 'rules' | 'descriptionRu'> }
   | { kind: 'message'; leadId: string; name: string; message: Message }
   | { kind: 'review'; review: Review }
   | { kind: 'ignored' };
@@ -228,11 +235,9 @@ export function needsReply(l: Lead): boolean {
   return latest([l.createdAt, ...customer]) > latest([l.answeredAt, ...ours]);
 }
 
-/** Whether the draft rules, written for Handlyr, fit this lead. 'unknown' leaves it to the owner. */
-export function draftFit(l: Lead): 'yes' | 'no' | 'unknown' {
-  if (!l.business) return 'unknown';
-  return /handlyr/i.test(l.business) ? 'yes' : 'no';
-}
+/** Customer and own texts that have no translation yet. */
+export const untranslated = (l: Lead): number =>
+  l.messages.filter((m) => m.text && m.ru === undefined).length + (l.description && l.descriptionRu === undefined ? 1 : 0);
 
 export type LeadTab = 'reply' | 'waiting' | 'booked' | 'done' | 'lost' | 'archived';
 export function tabOf(l: Lead): LeadTab {

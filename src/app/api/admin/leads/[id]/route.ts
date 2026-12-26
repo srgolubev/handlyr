@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { LEAD_STATUSES, type TtEnv } from '@/lib/admin/leads';
+import { PROFILES } from '@/lib/admin/rules';
 import { deleteLead, readLeads, updateLead } from '@/lib/admin/leadStore';
 import { adminRoute, bad, isAuthorized, sendStatus, ThumbtackError } from '@/lib/admin/thumbtackApi';
 
@@ -10,6 +11,11 @@ export const PATCH = (req: Request, { params }: Ctx) => adminRoute(req, async (e
   const { id } = await params;
   const body = await req.json().catch(() => null);
   if (body?.resend === true) return report(env, id);
+  const rules = PROFILES.find((p) => p.id === body?.rules)?.id;
+  if (rules) {
+    const lead = await updateLead(env, id, { rules });
+    return lead ? NextResponse.json({ lead }) : bad('Лид не найден', 404);
+  }
   const status = LEAD_STATUSES.find((s) => s === body?.status && s !== 'archived');
   const answered = body?.answered === true ? true : undefined;
   if (!status && !answered) return bad('Неверные данные');
