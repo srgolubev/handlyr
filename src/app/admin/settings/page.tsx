@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { readChoice } from '@/lib/admin/ai';
 import { chatgptState } from '@/lib/admin/chatgpt';
+import { jobberReady } from '@/lib/admin/jobberApi';
 import { isSignedIn } from '@/lib/admin/auth';
 import { autoEntryText, type Lead } from '@/lib/admin/leads';
 import { readLeads } from '@/lib/admin/leadStore';
@@ -26,15 +27,15 @@ export const metadata: Metadata = {
 
 export const dynamic = 'force-dynamic';
 
-export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ business?: string }> }) {
-  const { business } = await searchParams;
+export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ business?: string; jobber?: string }> }) {
+  const { business, jobber } = await searchParams;
   const signedIn = await isSignedIn();
   const { leads, lastEventAt } = await readLeads('production');
   return (
     <main lang="ru" className="min-h-[100svh] bg-neutral-50 text-text-dark">
       {signedIn ? (
         <AdminShell current="/admin/settings">
-          <RulesForm journal={{ handlyr: journalOf(leads, 'handlyr'), computer: journalOf(leads, 'computer') }} working={lastEventAt !== ''} initial={await readSettings()} initialAi={{ choice: await readChoice(), chatgpt: await chatgptState() }} first={business === 'computer' ? 'computer' : 'handlyr'} />
+          <RulesForm journal={{ handlyr: journalOf(leads, 'handlyr'), computer: journalOf(leads, 'computer') }} working={lastEventAt !== ''} initial={await readSettings()} initialAi={{ choice: await readChoice(), chatgpt: await chatgptState() }} first={business === 'computer' ? 'computer' : 'handlyr'} jobber={{ connected: await jobberReady(), result: typeof jobber === 'string' ? jobber : '' }} />
         </AdminShell>
       ) : (
         <LoginForm />

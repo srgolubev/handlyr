@@ -6,6 +6,7 @@ import { call } from '../api';
 import AutoSettings, { type JournalLine } from './AutoSettings';
 import AiSettings, { modelName, type Ai } from './AiSettings';
 import TryOut from './TryOut';
+import JobberSettings, { type Jobber } from './JobberSettings';
 
 const FIELDS: Record<keyof Rules, { label: string; hint: string; rows: string }> = {
   how: { label: 'Как отвечать клиентам', hint: 'От чьего имени, каким тоном, что спрашивать, чего не писать.', rows: 'min-h-48' },
@@ -17,7 +18,7 @@ const FIELDS: Record<keyof Rules, { label: string; hint: string; rows: string }>
 
 const same = (a: Rules, b: Rules) => RULE_FIELDS.every((f) => a[f].trim() === b[f].trim());
 
-export default function RulesForm({ initial, first, initialAi, journal, working }: { initial: Settings; first: ProfileId; initialAi: Pick<Ai, 'choice' | 'chatgpt'>; journal: Record<ProfileId, JournalLine[]>; working: boolean }) {
+export default function RulesForm({ initial, first, initialAi, journal, working, jobber }: { initial: Settings; first: ProfileId; initialAi: Pick<Ai, 'choice' | 'chatgpt'>; journal: Record<ProfileId, JournalLine[]>; working: boolean; jobber: Jobber }) {
   const [saved, setSaved] = useState(initial);
   const [profile, setProfile] = useState<ProfileId>(first);
   // Kept per business, so switching doesn't lose what was typed.
@@ -146,6 +147,7 @@ export default function RulesForm({ initial, first, initialAi, journal, working 
       key={`auto-${profile}`} profile={profile} saved={saved[profile]} ready={isReady(current)} working={working} journal={journal[profile]}
       onSaved={(next) => setSaved((s) => ({ ...s, [profile]: next }))}
     />
+    <JobberSettings {...jobber} />
     <AiSettings ai={ai} onChange={(part) => setAi((now) => ({ ...now, ...part }))} />
     </div>
   );

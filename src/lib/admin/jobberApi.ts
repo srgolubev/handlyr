@@ -1,0 +1,182 @@
+import 'server-only';
+import { createHash, randomBytes } from 'node:crypto';
+import { cookies } from 'next/headers';
+import { isSignedIn } from './auth';
+import { jsonFile } from './jsonFile';
+
+// Jobber GraphQL API: https://developer.getjobber.com/docs
+
+const AUTH = 'https://api.getjobber.com/api/oauth';
+const API = 'https://api.getjobber.com/api/graphql';
+const REDIRECT = 'https://handlyr.org/api/jobber/callback';
+
+const clientId = process.env.JOBBER_CLIENT_ID;
+const secret = process.env.JOBBER_CLIENT_SECRET;
+const version = process.env.JOBBER_API_VERSION;
+const hasKeys = () => Boolean(clientId && secret && version);
+
+interface Tokens {
+  access: string;
+  refresh: string;
+  /** Milliseconds. */
+  expiresAt: number;
+}
+const noTokens = (): Tokens => ({ access: '', refresh: '', expiresAt: 0 });
+const file = jsonFile<Tokens>('jobber-tokens.json', noTokens);
+
+export const jobberReady = async () => hasKeys() && (await file.read()).refresh !== '';
+
+/** The message is for the owner, in Russian. `status` is Jobber's answer, 0 when there was none. */
+export class JobberError extends Error {
+  constructor(message: string, readonly status = 0) {
+    super(message);
+  }
+}
+
+const silent = () => new JobberError('Jobber не отвечает. Попробуйте ещё раз');
+
+// --- Sign-in (OAuth 2.0 authorization code with PKCE) ---
+
+const STATE_COOKIE = 'handlyr_jobber_state';
+
+const go = (location: string) =>
+  new Response(null, { status: 303, headers: { Location: location, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+const back = (result: string) => go(`/admin/settings?jobber=${result}#jobber`);
+
+export async function startJobber(): Promise<Response> {
+  if (!hasKeys()) return back('nokeys');
+  const state = randomBytes(24).toString('base64url');
+  const verifier = randomBytes(48).toString('base64url');
+  (await cookies()).set(STATE_COOKIE, `${state}.${verifier}`, {
+    httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/api/jobber', maxAge: 900,
+  });
+  const query = new URLSearchParams({
+    response_type: 'code', client_id: clientId!, redirect_uri: REDIRECT, state,
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+  });
+  return go(`${AUTH}/authorize?${query}`);
+}
+
+export async function finishJobber(req: Request): Promise<Response> {
+  if (!(await isSignedIn())) return back('signin');
+  const jar = await cookies();
+  const [state, verifier] = jar.get(STATE_COOKIE)?.value.split('.') ?? [];
+  jar.delete({ name: STATE_COOKIE, path: '/api/jobber' });
+  const query = new URL(req.url).searchParams;
+  // The state ties this answer to the button pressed in this browser.
+  if (!state || !verifier || state !== query.get('state')) return back('state');
+  const code = query.get('code');
+  if (!code) {
+    console.error('Jobber sign-in refused:', query.get('error')?.slice(0, 60));
+    return back(query.get('error') === 'access_denied' ? 'denied' : 'failed');
+  }
+  try {
+    const tokens = await requestTokens({ grant_type: 'authorization_code', code, redirect_uri: REDIRECT, code_verifier: verifier });
+    if (!tokens.refresh) throw new JobberError('Jobber не дал постоянный доступ');
+    await file.locked(() => file.write(tokens));
+    return back('ok');
+  } catch (e) {
+    console.error('Jobber sign-in failed:', (e as Error).message);
+    return back('failed');
+  }
+}
+
+async function send(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, cache: 'no-store', redirect: 'error' });
+  } catch {
+    throw silent();
+  }
+}
+
+/** `invalid_grant` in the message means the grant itself is gone, not just this attempt. */
+async function requestTokens(form: Record<string, string>): Promise<Tokens> {
+  const res = await send(`${AUTH}/token`, {
+    method: 'POST',
+    headers: { Accept: 'application/json' },
+    body: new URLSearchParams({ ...form, client_id: clientId!, client_secret: secret! }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || typeof body.access_token !== 'string') {
+    throw new JobberError(`Jobber не выдал доступ (${String(body.error ?? res.status).slice(0, 60)})`, res.status);
+  }
+  return {
+    access: body.access_token,
+    refresh: typeof body.refresh_token === 'string' ? body.refresh_token : '',
+    expiresAt: Date.now() + (Number(body.expires_in) || 3600) * 1000,
+  };
+}
+
+/** A refresh token works once, so refreshing is serialized. `stale` is a token Jobber just refused. */
+function accessToken(stale = ''): Promise<string> {
+  return file.locked(async () => {
+    const now = await file.read();
+    if (!hasKeys() || !now.refresh) throw new JobberError('Сначала войдите в Jobber');
+    if (now.access !== stale && now.expiresAt - Date.now() > 60_000) return now.access;
+    try {
+      const next = await requestTokens({ grant_type: 'refresh_token', refresh_token: now.refresh });
+      await file.write({ ...next, refresh: next.refresh || now.refresh });
+      return next.access;
+    } catch (e) {
+      // Anything else, such as wrong keys, leaves tokens that may still be good.
+      if (e instanceof JobberError && e.message.includes('invalid_grant')) {
+        await file.write(noTokens());
+        throw new JobberError('Доступ к Jobber закончился. Войдите в Jobber заново', e.status);
+      }
+      throw e;
+    }
+  });
+}
+
+/** Stops waiting on abort but lets the work finish: a rotated refresh token must still be saved. */
+function within<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(silent());
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
+// --- API calls ---
+
+interface Answer {
+  data?: Record<string, unknown>;
+  errors?: { extensions?: { code?: string } }[];
+}
+
+/** Runs a query or mutation. `timeout` covers the whole call, sign-in refresh included. */
+export async function jobber<T>(query: string, variables: object = {}, timeout = 15_000): Promise<T> {
+  const signal = AbortSignal.timeout(timeout);
+  const request = (token: string) => send(API, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json',
+      'X-JOBBER-GRAPHQL-VERSION': version!,
+    },
+    body: JSON.stringify({ query, variables }),
+    signal,
+  });
+  const token = await within(accessToken(), signal);
+  let res = await request(token);
+  if (res.status === 401) res = await request(await within(accessToken(token), signal));
+
+  const answer: Answer | null = await res.json().catch(() => null);
+  if (signal.aborted) throw silent();
+
+  const operation = /^\s*(query|mutation)\b\s*(\w*)/.exec(query);
+  const fail = (message: string, status = res.status): never => {
+    console.error(`Jobber API ${operation?.[2] || operation?.[1] || 'query'}: ${status}`);
+    throw new JobberError(message, status);
+  };
+  const busy = 'Jobber просит подождать. Попробуйте через минуту';
+  if (res.status === 429 || answer?.errors?.some((e) => e.extensions?.code === 'THROTTLED')) fail(busy, 429);
+  if (res.status === 401) fail('Jobber не принял вход. Войдите в Jobber заново');
+  if (!res.ok || answer?.errors?.length || !answer?.data) fail(res.ok ? 'Jobber вернул ошибку' : `Jobber вернул ошибку ${res.status}`);
+
+  const data = answer!.data!;
+  const refused = Object.values(data).flatMap((field) => (field as { userErrors?: { message: string }[] } | null)?.userErrors ?? []);
+  if (refused.length) fail(`Jobber не принял данные: ${refused.map((e) => e.message).join('; ').slice(0, 300)}`);
+  return data as T;
+}
