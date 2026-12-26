@@ -4,6 +4,7 @@ import { AiError } from '@/lib/admin/aiError';
 import { AI_USES, parseModel } from '@/lib/admin/aiModels';
 import { refuse } from '@/lib/admin/auth';
 import { chatgptModels, chatgptState } from '@/lib/admin/chatgpt';
+import { UPSTREAM_FAILED } from '@/lib/admin/upstream';
 
 const bad = (error: string, status = 400) => NextResponse.json({ error }, { status });
 
@@ -14,7 +15,7 @@ export async function GET(req: Request) {
   try {
     return NextResponse.json({ models: await chatgptModels() });
   } catch (e) {
-    if (e instanceof AiError) return bad(e.message, 502);
+    if (e instanceof AiError) return bad(e.message, UPSTREAM_FAILED);
     throw e;
   }
 }

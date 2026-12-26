@@ -5,6 +5,7 @@ import { parseModel } from '@/lib/admin/aiModels';
 import { draftReply } from '@/lib/admin/draft';
 import type { Lead, Message } from '@/lib/admin/leads';
 import { isReady, parseRules, TRY_MAX_MESSAGES, TRY_MAX_TEXT } from '@/lib/admin/rules';
+import { UPSTREAM_FAILED } from '@/lib/admin/upstream';
 
 const bad = (error: string, status = 400) => NextResponse.json({ error }, { status });
 
@@ -34,7 +35,7 @@ export async function POST(req: Request) {
   try {
     return NextResponse.json(await draftReply(lead, rules, model, '', '', null));
   } catch (e) {
-    if (e instanceof AiError) return bad(e.message, 502);
+    if (e instanceof AiError) return bad(e.message, UPSTREAM_FAILED);
     throw e;
   }
 }

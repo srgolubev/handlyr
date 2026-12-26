@@ -193,15 +193,18 @@ class Failed extends Error {
   }
 }
 
+/** The sign-in or the plan is the problem: the same question without photos would fail too. */
+const hopeless = ({ status, code }: Failed) => [401, 403, 429].includes(status ?? 0) || code.startsWith('subscription_sharing');
+
 const toChatgpt = (p: Part) => (p.type === 'text'
   ? { type: 'input_text' as const, text: p.text }
-  : { type: 'input_image' as const, image_url: p.url, detail: 'auto' as const });
+  : { type: 'input_image' as const, image_url: `data:image/jpeg;base64,${p.jpeg}`, detail: 'auto' as const });
 
 /** Asks ChatGPT for JSON that fits the schema. Returns its text. */
 export async function askChatgpt(model: string, { system, schema, content, lighter }: Question): Promise<string> {
   const client = new OpenAI({ apiKey: await accessToken(), baseURL: API_URL, organization: null, project: null, maxRetries: 0 });
-  // One limit for the whole answer: the web server in front of the site gives up after a minute.
-  const signal = AbortSignal.timeout(55_000);
+  // One limit for the whole answer: the web server in front of the site gives up after a minute, and photos and the calendar come first.
+  const signal = AbortSignal.timeout(50_000);
 
   async function ask(parts: Part[]): Promise<string> {
     let answer = '';
@@ -228,7 +231,11 @@ export async function askChatgpt(model: string, { system, schema, content, light
 
   try {
     return await ask(content).catch((e) => {
-      if (lighter && e instanceof Failed && (e.status === 400 || e.code.includes('image'))) return ask(lighter);
+      // OpenAI refuses a photo in several ways, so any other failure is tried once without photos.
+      if (lighter && e instanceof Failed && !hopeless(e)) {
+        console.error('ChatGPT failed with photos:', e.status ?? '', e.code);
+        return ask(lighter);
+      }
       throw e;
     });
   } catch (e) {

@@ -4,8 +4,9 @@ import { AiError, type Part } from './aiError';
 import type { AiModel } from './aiModels';
 import { isUsPhone, LIMITS, nameOf, type BookingForm } from './bookingForm';
 import { autoPrompt, BOOKING_PROMPT, systemPrompt } from './draftRules';
-import type { Lead } from './leads';
+import { isPhoto, type Lead } from './leads';
 import { customerWords, fillTimes, IN_DRAFT, slotList, timeFlaws, visitLabel, type BookedVisit } from './offer';
+import { photosForAi } from './photos';
 import type { Rules } from './rules';
 import { nyMoment, type Busy, type Slot } from './slots';
 
@@ -24,9 +25,6 @@ const SCHEMA = {
   additionalProperties: false,
 };
 const MAX_PHOTOS = 4;
-const IMAGE = /\.(jpe?g|png|webp|gif)$/i;
-
-const isPhoto = (a: { name: string; url: string }) => IMAGE.test(a.name) || IMAGE.test(new URL(a.url).pathname);
 
 /** The visit scheduled from here, until it's over. Only while Jobber has it at the same time: the owner may move or cancel it there. */
 function bookedVisit({ status, booking }: Lead, busy: Busy[]): BookedVisit | undefined {
@@ -53,11 +51,11 @@ function describe(lead: Lead, photosAttached: number, slots: Slot[] | null, visi
   }, null, 1)}\n</lead>`;
 }
 
-/** The lead with its photos, and the same without them: Thumbtack's photo links may be private or expired. */
-function ask(lead: Lead, task: string, slots: Slot[] | null, visit?: Slot): { content: Part[]; lighter?: Part[] } {
-  const photos = [...lead.attachments, ...lead.messages.flatMap((m) => m.attachments)].filter(isPhoto).slice(-MAX_PHOTOS);
+/** The lead with its photos, and the same without them: the AI may refuse one. */
+async function ask(lead: Lead, task: string, slots: Slot[] | null, visit?: Slot): Promise<{ content: Part[]; lighter?: Part[] }> {
+  const photos = await photosForAi([...lead.attachments, ...lead.messages.flatMap((m) => m.attachments)].filter(isPhoto).slice(-MAX_PHOTOS));
   const content = (images: typeof photos): Part[] => [
-    ...images.map((p) => ({ type: 'image' as const, url: p.url })),
+    ...images.map((p) => ({ type: 'image' as const, jpeg: p })),
     { type: 'text', text: `${describe(lead, images.length, slots, visit)}\n\n${task}` },
   ];
   return { content: content(photos), lighter: photos.length ? content([]) : undefined };
@@ -77,7 +75,7 @@ export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish:
     current ? 'Rewrite the current draft.' : 'Write the next reply to this customer.',
   ].filter(Boolean).join('\n\n');
   const { reply, russian, offers } = await askJson<Partial<Draft & { offers: string[] }>>(model, {
-    system: systemPrompt(rules, slots !== null, visit), schema: SCHEMA, ...ask(lead, task, slots, visit),
+    system: systemPrompt(rules, slots !== null, visit), schema: SCHEMA, ...(await ask(lead, task, slots, visit)),
   });
   if (typeof reply !== 'string' || !reply.trim() || typeof russian !== 'string') throw new AiError('ИИ не смог написать черновик. Попробуйте ещё раз');
   const ids = idsOf(offers);
@@ -135,7 +133,7 @@ export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: key
   const slots = off ? null : times;
   const got = await askJson<Partial<Decision> & { send?: boolean; job_clear?: boolean }>(model, {
     system: autoPrompt(rules, off ? 'off' : slots !== null), schema: off ? DECISION : DECISION_WITH_TIMES,
-    ...ask(lead, `${nowInNewYork()} ${TASKS[kind]}${!off && kind === 'followup' ? NO_TIMES : ''}`, slots),
+    ...(await ask(lead, `${nowInNewYork()} ${TASKS[kind]}${!off && kind === 'followup' ? NO_TIMES : ''}`, slots)),
   });
   const reason = typeof got.reason === 'string' ? got.reason.trim().slice(0, 300) : '';
   const silent = (why: string): Decision => ({ reply: '', russian: '', offers: [], finished: true, reason: why });

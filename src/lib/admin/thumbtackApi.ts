@@ -5,6 +5,7 @@ import { NextResponse } from 'next/server';
 import { refuse, isSignedIn } from './auth';
 import { jsonFile } from './jsonFile';
 import { parseEvent, parseMessage, thumbtackStatus, type Lead, type Message, type TtEnv } from './leads';
+import { UPSTREAM_FAILED } from './upstream';
 
 // Thumbtack Partner API: https://developers.thumbtack.com/docs
 // Staging is Thumbtack's sandbox. Its keys, tokens and leads never mix with the real ones.
@@ -319,7 +320,7 @@ export async function adminRoute(req: Request, run: (env: TtEnv) => Promise<Resp
     return await run(envOf(req));
   } catch (e) {
     // Not Thumbtack's own status: a 401 here would look like an expired admin sign-in.
-    if (e instanceof ThumbtackError) return NextResponse.json({ error: e.message }, { status: e.status === 429 ? 429 : 502 });
+    if (e instanceof ThumbtackError) return NextResponse.json({ error: e.message }, { status: e.status === 429 ? 429 : UPSTREAM_FAILED });
     throw e;
   }
 }

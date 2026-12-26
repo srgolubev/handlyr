@@ -179,6 +179,9 @@ const time = (v: unknown): string => {
   const t = typeof v === 'string' ? Date.parse(v) : NaN;
   return Number.isNaN(t) ? '' : new Date(t).toISOString();
 };
+/** Files without an ending come from text messages and are nearly always photos. */
+export const isPhoto = ({ name }: Attachment) => /\.(jpe?g|png|webp|gif|hei[cf])$/i.test(name) || !/\.\w{2,4}$/.test(name);
+
 const files = (v: unknown): Attachment[] =>
   arr(v)
     .map((a) => ({ name: str(a.fileName) || str(a.description) || 'Файл', url: str(a.url, 2000) }))

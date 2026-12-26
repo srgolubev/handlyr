@@ -324,6 +324,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
       {opened ? (
         <Chat
           key={opened.id} lead={opened} onBook={jobber ? book : undefined} jobberEnded={jobberEnded} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onDelete={remove}
+          photoUrl={(id, message, n, big) => `/api/admin/leads/${id}/photo?${new URLSearchParams({ env, m: message, n: String(n), ...(big && { big: '1' }) })}`}
           onTranslate={canTranslate ? translate : undefined}
           api={authorized ? {
             draft: drafts[opened.id] ?? '', onDraft: (text) => setDraft(opened.id, text), onLoad: loadHistory, onSend: send,

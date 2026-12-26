@@ -4,6 +4,7 @@ import { AiError } from '@/lib/admin/aiError';
 import { readLeads, saveTranslations } from '@/lib/admin/leadStore';
 import { adminRoute, bad } from '@/lib/admin/thumbtackApi';
 import { REQUEST, translateNext } from '@/lib/admin/translate';
+import { UPSTREAM_FAILED } from '@/lib/admin/upstream';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -19,7 +20,7 @@ export const POST = (req: Request, { params }: Ctx) => adminRoute(req, async (en
     const saved = Object.keys(done).length ? await saveTranslations(env, id, done, REQUEST) : lead;
     return saved ? NextResponse.json({ lead: saved }) : bad('Лид не найден', 404);
   } catch (e) {
-    if (e instanceof AiError) return bad(e.message, 502);
+    if (e instanceof AiError) return bad(e.message, UPSTREAM_FAILED);
     throw e;
   }
 });

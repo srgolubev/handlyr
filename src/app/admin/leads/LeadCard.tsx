@@ -1,8 +1,9 @@
 import { isAutoSent, lastActivity, needsReply, type Lead } from '@/lib/admin/leads';
 import { profileName, profileOf } from '@/lib/admin/rules';
+import { visitTimes } from '@/lib/admin/visitTimes';
 import Icon from '../Icon';
 import Avatar from './Avatar';
-import { clock, short, when } from './format';
+import { short } from './format';
 
 /** A chat in the list. */
 export default function LeadCard({ lead: l, statusLabel, translated, selected, showBusiness, href, onOpen }: {
@@ -17,7 +18,7 @@ export default function LeadCard({ lead: l, statusLabel, translated, selected, s
   const last = l.messages.at(-1);
   const text = last ? (translated && last.ru) || last.text || 'Вложение' : (translated && l.descriptionRu) || l.description || 'Новая заявка';
   const profile = profileOf(l);
-  const time = l.times[0];
+  const [time] = visitTimes(l.times);
   const waiting = needsReply(l);
 
   return (
@@ -49,7 +50,7 @@ export default function LeadCard({ lead: l, statusLabel, translated, selected, s
           </span>
           {time && (
             <span className="mt-1 inline-flex items-center gap-1 text-[13px] font-semibold text-primary-800">
-              <Icon name="clock" size={14} />{when(time.start)}{time.end && `–${clock(time.end)}`}
+              <Icon name="clock" size={14} />{time}
             </span>
           )}
         </span>

@@ -8,6 +8,7 @@ import { readLeads } from '@/lib/admin/leadStore';
 import { isReady, profileName, rulesFor } from '@/lib/admin/rules';
 import { readSettings } from '@/lib/admin/settingsStore';
 import { adminRoute, bad } from '@/lib/admin/thumbtackApi';
+import { UPSTREAM_FAILED } from '@/lib/admin/upstream';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -32,7 +33,7 @@ export const POST = (req: Request, { params }: Ctx) => adminRoute(req, async (en
     const draft = await draftReply(lead, rules, replies, text(body?.wish, 1000), text(body?.current, 16_000), times?.slots ?? null, times?.busy);
     return NextResponse.json({ ...draft, ...(expected && !times && { noSchedule: true }) });
   } catch (e) {
-    if (e instanceof AiError) return bad(e.message, 502);
+    if (e instanceof AiError) return bad(e.message, UPSTREAM_FAILED);
     throw e;
   }
 });

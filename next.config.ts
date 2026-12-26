@@ -20,14 +20,17 @@ const adminHeaders = [
   { key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" },
   { key: "Referrer-Policy", value: "no-referrer" },
   { key: "X-Content-Type-Options", value: "nosniff" },
-  { key: "Cache-Control", value: "private, no-store" },
 ];
+const noStore = [{ key: "Cache-Control", value: "private, no-store" }];
 
 const nextConfig: NextConfig = {
   async headers() {
     return [
       { source: "/admin/:path*", headers: adminHeaders },
       { source: "/api/admin/:path*", headers: adminHeaders },
+      { source: "/admin/:path*", headers: noStore },
+      // The photo route sets its own: these headers would replace it, and every photo would load again each time.
+      { source: "/api/admin/:path((?!leads/[^/]+/photo$).*)", headers: noStore },
     ];
   },
   async redirects() {

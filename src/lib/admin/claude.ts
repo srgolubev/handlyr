@@ -4,7 +4,7 @@ import { AiError, type Part, type Question } from './aiError';
 
 export const hasClaude = () => Boolean(process.env.ANTHROPIC_API_KEY);
 
-const toClaude = (p: Part) => (p.type === 'text' ? p : { type: 'image' as const, source: { type: 'url' as const, url: p.url } });
+const toClaude = (p: Part) => (p.type === 'text' ? p : { type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/jpeg' as const, data: p.jpeg } });
 
 /** Asks Claude for JSON that fits the schema. Returns its text. */
 export async function askClaude(model: string, { system, schema, content, lighter }: Question): Promise<string> {

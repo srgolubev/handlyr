@@ -2,12 +2,14 @@
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { formatPhone, normalizePhone } from '@/lib/admin/contacts';
-import { autoEntryText, confirmationProblem, isAutoSent, isBookable, needsReply, untranslated, type Attachment, type Lead, type LeadStatus } from '@/lib/admin/leads';
+import { autoEntryText, confirmationProblem, isAutoSent, isBookable, needsReply, untranslated, type Lead, type LeadStatus } from '@/lib/admin/leads';
 import { PROFILES, profileName, profileOf, rulesFor, type ProfileId } from '@/lib/admin/rules';
+import { visitTimes } from '@/lib/admin/visitTimes';
 import Icon from '../Icon';
 import Sheet from '../Sheet';
 import Avatar from './Avatar';
 import BookingSheet, { type OnBook } from './BookingSheet';
+import Files from './Files';
 import { clock, dayLabel, when } from './format';
 import Mic from './Mic';
 import { setTranslation, useTranslation } from './translation';
@@ -26,6 +28,7 @@ const ITEM = 'flex min-h-12 w-full items-center justify-between gap-3 text-left 
 const OURS = 'self-end rounded-br-md bg-primary-700 text-white';
 const THEIRS = 'self-start rounded-bl-md bg-white';
 const BUBBLE = 'max-w-[85%] rounded-[20px] px-3.5 py-2 lg:max-w-[70%]';
+const WHEN = 'flex items-center gap-1.5 font-semibold text-primary-800';
 const SERVICE = 'mx-auto max-w-[90%] rounded-2xl bg-white/85 px-3.5 py-1.5 text-center text-[13px] text-neutral-600';
 
 export interface Suggestion {
@@ -39,17 +42,6 @@ export interface Suggestion {
 
 export type LeadChange = { status?: LeadStatus; lostBy?: Lead['lostBy']; answered?: true; resend?: true; rules?: ProfileId; stopAuto?: true };
 
-function Files({ list, light = false }: { list: Attachment[]; light?: boolean }) {
-  return list.map((a, i) => (
-    <a
-      key={i} href={a.url} target="_blank" rel="noopener noreferrer"
-      className={`my-1 flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-medium ${light ? 'bg-white/15' : 'bg-primary-100 text-primary-700'}`}
-    >
-      <Icon name="photo" size={20} /><span className="min-w-0 [overflow-wrap:anywhere]">{a.name}</span>
-    </a>
-  ));
-}
-
 function Text({ text, ru, light = false }: { text: string; ru?: string; light?: boolean }) {
   return (
     <>
@@ -59,12 +51,14 @@ function Text({ text, ru, light = false }: { text: string; ru?: string; light?: 
   );
 }
 
-export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete, onTranslate, api, onBook, jobberEnded }: {
+export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete, photoUrl, onTranslate, api, onBook, jobberEnded }: {
   lead: Lead;
   statusLabel: string;
   onBack: () => void;
   onUpdate: (id: string, change: LeadChange) => Promise<Lead>;
   onDelete: (id: string) => Promise<void>;
+  /** Photo `n` of a message, or of the request itself when `message` is empty. */
+  photoUrl: (id: string, message: string, n: number, big?: boolean) => string;
   /** Present when Claude can translate. */
   onTranslate?: (id: string) => Promise<Lead>;
   /** Present when replies can go through the Thumbtack API. */
@@ -193,6 +187,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
       .finally(() => { translating.current = false; });
   }, [translate, onTranslate, left, untranslatable, l.id]);
 
+  const times = visitTimes(l.times);
   const digits = normalizePhone(l.phone);
   const phone = digits.length === 10 ? formatPhone(digits) : l.phone;
   const call = `tel:${digits.length === 10 ? `+1${digits}` : l.phone}`;
@@ -231,16 +226,16 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
         )}
         <button onClick={() => setSheet('menu')} aria-label="Действия с заявкой" className={`${ROUND} text-primary-700 hover:bg-neutral-100`}><Icon name="more" /></button>
       </header>
-      {(l.address || l.times.length > 0 || canBook || signInAgain || unfinished || visit) && (
-        <div className="flex shrink-0 flex-wrap items-center gap-x-4 border-b border-neutral-200 bg-white px-4 py-2 text-[13px]">
-          {(l.address || l.times.length > 0) && (
-            <div className="min-w-56 flex-1">
-              {l.times.map((t) => (
-                <p key={t.start} className="flex items-center gap-1.5 font-semibold text-primary-800"><Icon name="clock" size={15} />{when(t.start)}{t.end && `–${clock(t.end)}`}</p>
-              ))}
-              {l.address && <p className="flex items-center gap-1.5 text-neutral-600"><Icon name="pin" size={15} /><span className="min-w-0 truncate">{l.address}</span></p>}
-            </div>
+      {(l.address || times.length > 0 || canBook || signInAgain || unfinished || visit) && (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-0.5 border-b border-neutral-200 bg-white px-4 py-2 text-[13px]">
+          {times.length === 1 && <p className={WHEN}><Icon name="clock" size={15} />{times[0]}</p>}
+          {times.length > 1 && (
+            <details className="open:w-full">
+              <summary className={`${WHEN} cursor-pointer list-none [&::-webkit-details-marker]:hidden`}><Icon name="clock" size={15} />{times[0]}<span className="text-primary-700 underline">ещё {times.length - 1}</span></summary>
+              <ul className="max-h-32 overflow-y-auto pl-[21px] font-semibold text-primary-800">{times.slice(1).map((t) => <li key={t}>{t}</li>)}</ul>
+            </details>
           )}
+          {l.address && <p className="flex min-w-0 items-center gap-1.5 text-neutral-600"><Icon name="pin" size={15} /><span className="min-w-0 truncate">{l.address}</span></p>}
           {visit && (
             <div className="min-w-56 flex-1">
               <div className="flex flex-wrap items-center gap-x-3">
@@ -275,7 +270,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
               <p className={SERVICE}>Заявка, {dayLabel(l.createdAt).toLowerCase()}</p>
               <div className={`${BUBBLE} ${THEIRS}`}>
                 {l.description && <Text text={l.description} ru={translate ? l.descriptionRu : undefined} />}
-                <Files list={l.attachments} />
+                <Files list={l.attachments} photoUrl={(n, big) => photoUrl(l.id, '', n, big)} />
                 {l.details.length > 0 && (
                   <details open={!hasMessages}>
                     <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-primary-700">Ответы на вопросы: {l.details.length}</summary>
@@ -316,7 +311,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
                     <li className={`${BUBBLE} ${ours ? OURS : THEIRS} ${newDay ? '' : prev.from === m.from ? 'mt-1' : 'mt-3'}`}>
                       <span className="sr-only">{ours ? 'Вы: ' : 'Клиент: '}</span>
                       {m.text && <Text text={m.text} ru={translate ? m.ru : undefined} light={ours} />}
-                      <Files list={m.attachments} light={ours} />
+                      <Files list={m.attachments} light={ours} photoUrl={(n, big) => photoUrl(l.id, m.id, n, big)} />
                       <p className={`mt-0.5 flex items-center justify-end gap-1 text-xs ${ours ? 'text-primary-200' : 'text-neutral-600'}`}>
                         {isAutoSent(l, m) && <><Icon name="spark" size={12} />ИИ ·</>} {clock(m.sentAt)}
                       </p>
