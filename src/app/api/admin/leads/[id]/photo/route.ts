@@ -15,7 +15,7 @@ export const GET = (req: Request, { params }: Ctx) => adminRoute(req, async (env
   const file = files?.[Number(query.get('n'))];
   if (!file) return bad('Фото не найдено', 404);
   const photo = await photoFor(file, query.get('big') ? 2400 : 480);
-  if (!photo) return bad('Фото не открылось', UPSTREAM_FAILED);
+  if (typeof photo === 'string') return bad(`Фото не открылось (${photo})`, UPSTREAM_FAILED);
   return new Response(new Uint8Array(photo.body), {
     headers: { 'Content-Type': photo.type, 'Cache-Control': 'private, max-age=604800' },
   });
