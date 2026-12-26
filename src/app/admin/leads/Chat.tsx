@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { formatPhone, normalizePhone } from '@/lib/admin/contacts';
-import { needsReply, untranslated, type Attachment, type Lead, type LeadStatus } from '@/lib/admin/leads';
+import { autoEntryText, isAutoSent, needsReply, untranslated, type Attachment, type Lead, type LeadStatus } from '@/lib/admin/leads';
 import { PROFILES, profileName, profileOf, rulesFor, type ProfileId } from '@/lib/admin/rules';
 import { clock, day, when } from './format';
 import Mic from './Mic';
@@ -19,7 +19,7 @@ const ACTIONS: Record<LeadStatus, { label: string; to: LeadStatus }[]> = {
 const QUIET = 'min-h-11 rounded-lg px-3 text-sm font-medium text-primary-700 hover:bg-neutral-100 disabled:opacity-50';
 const PILL = 'min-h-11 rounded-full border px-4 text-sm font-semibold';
 
-export type LeadChange = { status?: LeadStatus; lostBy?: Lead['lostBy']; answered?: true; resend?: true; rules?: ProfileId };
+export type LeadChange = { status?: LeadStatus; lostBy?: Lead['lostBy']; answered?: true; resend?: true; rules?: ProfileId; stopAuto?: true };
 
 function Files({ list }: { list: Attachment[] }) {
   return list.map((a, i) => (
@@ -102,6 +102,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
 
   function suggestFirst(fresh: Lead) {
     const by = rulesFor(fresh);
+    if (fresh.auto && !fresh.auto.stopped) return; // The AI is about to answer by itself.
     if (api && !api.draft && needsReply(fresh) && by && api.ready[by]) suggest();
   }
 
@@ -213,12 +214,22 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
                   <li className={`max-w-[88%] rounded-xl px-3 py-2 ${m.from === 'business' ? 'self-end bg-primary-100' : 'self-start bg-neutral-100'}`}>
                     {m.text && <Text text={m.text} ru={translate ? m.ru : undefined} />}
                     <Files list={m.attachments} />
-                    <p className="mt-1 text-xs text-neutral-600">{m.from === 'business' ? 'Вы · ' : ''}{clock(m.sentAt)}</p>
+                    <p className="mt-1 text-xs text-neutral-600">{m.from === 'customer' ? '' : isAutoSent(l, m) ? 'ИИ · ' : 'Вы · '}{clock(m.sentAt)}</p>
                   </li>
                 </Fragment>
               );
             })}
           </ol>
+        )}
+        {l.auto && (
+          <section aria-label="Автоответы" className="rounded-xl border border-primary-800 px-3 py-2 text-sm">
+            <p>
+              {l.auto.stopped ? autoEntryText(l.auto.log.at(-1)!)
+                : l.auto.replyAt ? 'ИИ готовит ответ.'
+                  : l.auto.followUpAt ? `ИИ ждёт клиента. Напоминание ${when(l.auto.followUpAt)}.` : 'ИИ ждёт клиента.'}
+            </p>
+            {!l.auto.stopped && <button disabled={busy} onClick={() => run(() => onUpdate(l.id, { stopAuto: true }))} className={`${QUIET} -ml-3`}>Остановить ИИ в этом чате</button>}
+          </section>
         )}
       </div>
       {translate && left > 0 && !untranslatable && <p role="status" className="mt-2 text-sm text-neutral-600">Перевожу…</p>}

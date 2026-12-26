@@ -17,6 +17,8 @@ export interface SavedRules {
   previous?: Rules;
   /** Trial mode: Claude writes down a reply to each new lead without sending it. */
   trial?: boolean;
+  /** Automatic replies, only to leads created after this moment. Missing when they are off. */
+  autoSince?: string;
 }
 export type Settings = Record<ProfileId, SavedRules>;
 

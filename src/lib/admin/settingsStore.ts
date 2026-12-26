@@ -23,3 +23,4 @@ function change(id: ProfileId, edit: (now: SavedRules) => SavedRules): Promise<S
 
 export const saveRules = (id: ProfileId, rules: Rules) => change(id, (now) => ({ ...now, current: rules, previous: now.current }));
 export const setTrial = (id: ProfileId, trial: boolean) => change(id, (now) => ({ ...now, trial }));
+export const setAuto = (id: ProfileId, on: boolean) => change(id, (now) => ({ ...now, autoSince: on ? new Date().toISOString() : undefined }));

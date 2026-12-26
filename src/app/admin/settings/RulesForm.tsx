@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { isReady, PROFILES, RULE_FIELDS, RULE_MAX, type ProfileId, type Rules, type SavedRules, type Settings } from '@/lib/admin/rules';
 import { call } from '../api';
+import AutoSettings, { type JournalLine } from './AutoSettings';
 import AiSettings, { modelName, type Ai } from './AiSettings';
 import TryOut from './TryOut';
 
@@ -16,7 +17,7 @@ const FIELDS: Record<keyof Rules, { label: string; hint: string; rows: string }>
 
 const same = (a: Rules, b: Rules) => RULE_FIELDS.every((f) => a[f].trim() === b[f].trim());
 
-export default function RulesForm({ initial, first, initialAi }: { initial: Settings; first: ProfileId; initialAi: Pick<Ai, 'choice' | 'chatgpt'> }) {
+export default function RulesForm({ initial, first, initialAi, journal, working }: { initial: Settings; first: ProfileId; initialAi: Pick<Ai, 'choice' | 'chatgpt'>; journal: Record<ProfileId, JournalLine[]>; working: boolean }) {
   const [saved, setSaved] = useState(initial);
   const [profile, setProfile] = useState<ProfileId>(first);
   // Kept per business, so switching doesn't lose what was typed.
@@ -28,7 +29,7 @@ export default function RulesForm({ initial, first, initialAi }: { initial: Sett
   const [trialError, setTrialError] = useState('');
 
   const rules = edits[profile];
-  const { current, previous, trial = false } = saved[profile];
+  const { current, previous, trial = false, autoSince } = saved[profile];
   const changed = !same(rules, current);
   const unsaved = PROFILES.some((p) => !same(edits[p.id], saved[p.id].current));
 
@@ -138,8 +139,13 @@ export default function RulesForm({ initial, first, initialAi }: { initial: Sett
         {trial ? 'Выключить' : 'Включить'}
       </button>
       {!trial && !isReady(current) && <p className="mt-2 text-sm text-neutral-600">Сначала заполните и сохраните поле «Как отвечать клиентам».</p>}
+      {trial && autoSince && <p className="mt-2 text-sm text-neutral-600">Пока включены автоответы, пробный режим не работает.</p>}
       {trialError && <p role="alert" className="mt-2 text-sm text-error">{trialError}</p>}
     </section>
+    <AutoSettings
+      key={`auto-${profile}`} profile={profile} saved={saved[profile]} ready={isReady(current)} working={working} journal={journal[profile]}
+      onSaved={(next) => setSaved((s) => ({ ...s, [profile]: next }))}
+    />
     <AiSettings ai={ai} onChange={(part) => setAi((now) => ({ ...now, ...part }))} />
     </div>
   );

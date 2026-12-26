@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
-import { LEAD_STATUSES, type TtEnv } from '@/lib/admin/leads';
+import { LEAD_STATUSES, stopAuto, type TtEnv } from '@/lib/admin/leads';
 import { PROFILES } from '@/lib/admin/rules';
-import { deleteLead, readLeads, updateLead } from '@/lib/admin/leadStore';
+import { deleteLead, editLead, readLeads, updateLead } from '@/lib/admin/leadStore';
 import { adminRoute, bad, isAuthorized, sendStatus, ThumbtackError } from '@/lib/admin/thumbtackApi';
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -11,6 +11,10 @@ export const PATCH = (req: Request, { params }: Ctx) => adminRoute(req, async (e
   const { id } = await params;
   const body = await req.json().catch(() => null);
   if (body?.resend === true) return report(env, id);
+  if (body?.stopAuto === true) {
+    const lead = await editLead(env, id, (l) => stopAuto(l, 'Вы остановили автоответы в этом чате.'));
+    return lead ? NextResponse.json({ lead }) : bad('Лид не найден', 404);
+  }
   const rules = PROFILES.find((p) => p.id === body?.rules)?.id;
   if (rules) {
     const lead = await updateLead(env, id, { rules });

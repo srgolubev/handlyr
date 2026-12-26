@@ -33,6 +33,34 @@ export interface Trial {
   silent?: string;
 }
 
+export interface AutoEntry {
+  at: string;
+  kind: 'reply' | 'followup' | 'stopped';
+  /** Why it stopped, for the owner. */
+  note?: string;
+}
+
+/** Automatic replies to one customer. Exists only for leads that came while they were on. */
+export interface Auto {
+  replies: number;
+  followUps: number;
+  /** Customer messages already taken into account. */
+  seen: string[];
+  /** Our automatic messages. Any other message from the business means somebody else answered. */
+  sent: { id: string; text: string }[];
+  replyAt?: string;
+  followUpAt?: string;
+  /** Set right before sending. Still there later: nobody knows whether the message left. */
+  sending?: string;
+  /** Failed attempts in a row. */
+  tries?: number;
+  /** Over for this customer. */
+  stopped?: boolean;
+  /** Since when the owner has to take over. */
+  handoffAt?: string;
+  log: AutoEntry[];
+}
+
 export interface Lead {
   /** Thumbtack negotiationID. */
   id: string;
@@ -64,6 +92,9 @@ export interface Lead {
   /** Whose reply rules the owner chose for this lead. */
   rules?: ProfileId;
   trial?: Trial;
+  auto?: Auto;
+  /** The customer booked a time slot right in the request. */
+  slotBooked?: boolean;
 }
 
 /** The status in Thumbtack's words. The customer may see it in their chat too. */
@@ -90,7 +121,7 @@ export interface LeadData {
 export const emptyLeadData = (): LeadData => ({ leads: [], reviews: [], lastEventAt: '' });
 
 export type LeadEvent =
-  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt' | 'statusAt' | 'lostBy' | 'unsent' | 'rules' | 'descriptionRu' | 'trial'> }
+  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt' | 'statusAt' | 'lostBy' | 'unsent' | 'rules' | 'descriptionRu' | 'trial' | 'auto'> }
   | { kind: 'message'; leadId: string; name: string; message: Message }
   | { kind: 'review'; review: Review }
   | { kind: 'ignored' };
@@ -171,6 +202,7 @@ export function parseEvent(body: unknown, now: string): LeadEvent | null {
           .map((d) => ({ question: str(d.question), answer: str(d.answer, 2000) }))
           .filter((d) => d.answer),
         times: parseTimes(request),
+        slotBooked: time(obj(request.booking).start) ? true : undefined,
         attachments: files(request.attachments),
         estimate: str(estimate.total, 100),
         leadPrice: str(data.leadPrice, 100),
@@ -237,8 +269,32 @@ export const lastActivity = (l: Lead) => latest([l.createdAt, ...l.messages.map(
 export const unarchive = (l: Lead): Lead =>
   l.status === 'archived' && l.messages.some((m) => m.sentAt > l.answeredAt) ? { ...l, status: 'open' } : l;
 
-/** True when the customer wrote last. Also for closed leads: they may come back. */
+export const isAutoSent = (l: Lead, m: Message) =>
+  m.from === 'business' && Boolean(l.auto?.sent.some((s) => s.id === m.id || s.text === m.text.trim()));
+
+export const autoEntryText = (e: AutoEntry) => (
+  e.kind === 'reply' ? 'ИИ ответил клиенту.' : e.kind === 'followup' ? 'ИИ отправил напоминание.' : `ИИ остановился. ${e.note ?? ''}`.trim()
+);
+
+/** Ends automatic replies to this customer. `handoff` puts the lead among the ones to answer. */
+export function stopAuto(l: Lead, note: string, handoff = false): Lead {
+  if (!l.auto || l.auto.stopped) return l;
+  const at = new Date().toISOString();
+  return {
+    ...l,
+    auto: {
+      ...l.auto, stopped: true, replyAt: undefined, followUpAt: undefined, sending: undefined,
+      handoffAt: handoff ? at : undefined, log: [...l.auto.log, { at, kind: 'stopped', note }],
+    },
+  };
+}
+
+/** True when the customer wrote last, or the AI left the rest to the owner. Also for closed leads: they may come back. */
 export function needsReply(l: Lead): boolean {
+  if (l.auto?.handoffAt) {
+    const own = l.messages.filter((m) => m.from === 'business' && !isAutoSent(l, m)).map((m) => m.sentAt);
+    if (l.auto.handoffAt > latest([l.answeredAt, ...own])) return true;
+  }
   const customer = l.messages.filter((m) => m.from === 'customer').map((m) => m.sentAt);
   const ours = l.messages.filter((m) => m.from === 'business').map((m) => m.sentAt);
   return latest([l.createdAt, ...customer]) > latest([l.answeredAt, ...ours]);

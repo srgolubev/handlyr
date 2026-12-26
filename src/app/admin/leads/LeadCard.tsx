@@ -1,4 +1,4 @@
-import { lastActivity, type Lead } from '@/lib/admin/leads';
+import { autoEntryText, lastActivity, type Lead } from '@/lib/admin/leads';
 import { profileName, profileOf } from '@/lib/admin/rules';
 import { clock, when } from './format';
 
@@ -32,6 +32,7 @@ export default function LeadCard({ lead: l, statusLabel, translated, href, onOpe
         </span>
         <span className="block text-sm text-neutral-600">{[statusLabel, l.category, when(lastActivity(l))].filter(Boolean).join(' · ')}</span>
         {l.trial && <span className="block text-sm text-primary-700">{l.trial.reply ? 'Есть пробный ответ ИИ' : 'Пробный режим: ИИ промолчал бы'}</span>}
+        {l.auto && l.auto.log.length > 0 && <span className="block text-sm text-primary-700">{autoEntryText(l.auto.log.at(-1)!)}</span>}
         {time && <span className="block text-sm font-semibold text-primary-800">{when(time.start)}{time.end && `–${clock(time.end)}`}</span>}
         {text && (
           <span className="mt-2 line-clamp-2 text-[15px] leading-relaxed [overflow-wrap:anywhere]">

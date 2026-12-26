@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import { refuse } from '@/lib/admin/auth';
-import { isReady, parseRules, PROFILES } from '@/lib/admin/rules';
-import { readSettings, saveRules, setTrial } from '@/lib/admin/settingsStore';
+import { isReady, parseRules, profileOf, PROFILES } from '@/lib/admin/rules';
+import { hasClaude } from '@/lib/admin/claude';
+import { stopAutoFor } from '@/lib/admin/leadStore';
+import { readSettings, saveRules, setAuto, setTrial } from '@/lib/admin/settingsStore';
+import { isAuthorized } from '@/lib/admin/thumbtackApi';
 
 const bad = (error: string) => NextResponse.json({ error }, { status: 400 });
 
@@ -15,13 +18,23 @@ export async function PUT(req: Request) {
   return NextResponse.json({ saved: await saveRules(profile.id, rules) });
 }
 
-/** Switches trial mode for one business. */
+/** Switches trial mode or automatic replies for one business. */
 export async function PATCH(req: Request) {
   const no = await refuse(req);
   if (no) return no;
   const body = await req.json().catch(() => null);
   const profile = PROFILES.find((p) => p.id === body?.profile);
-  if (!profile || typeof body.trial !== 'boolean') return bad('Неверные данные');
-  if (body.trial && !isReady((await readSettings())[profile.id].current)) return bad('Сначала заполните и сохраните поле «Как отвечать клиентам»');
+  if (!profile || (typeof body.trial !== 'boolean' && typeof body.auto !== 'boolean')) return bad('Неверные данные');
+  if ((body.trial || body.auto) && !isReady((await readSettings())[profile.id].current)) return bad('Сначала заполните и сохраните поле «Как отвечать клиентам»');
+  if (typeof body.auto === 'boolean') {
+    if (body.auto) {
+      if (body.othersOff !== true) return bad('Сначала выключите автоответы в LeadWinner');
+      if (!hasClaude()) return bad('На сервере нет ключа Claude API');
+      if (!(await isAuthorized('production'))) return bad('Сначала войдите в Thumbtack на странице «Лиды»');
+    }
+    const saved = await setAuto(profile.id, body.auto);
+    if (!body.auto) await stopAutoFor('production', (l) => profileOf(l) === profile.id, 'Вы выключили автоответы.');
+    return NextResponse.json({ saved });
+  }
   return NextResponse.json({ saved: await setTrial(profile.id, body.trial) });
 }

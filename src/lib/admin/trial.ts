@@ -1,9 +1,8 @@
 import 'server-only';
-import { readChoice } from './ai';
+import { unattendedModel } from './ai';
 import { AiError } from './aiError';
-import { DEFAULT_MODEL } from './aiModels';
 import { hasClaude } from './claude';
-import { draftReply } from './draft';
+import { decide } from './draft';
 import { readLeads, saveTrial } from './leadStore';
 import type { Trial, TtEnv } from './leads';
 import { isReady, profileOf, rulesFor } from './rules';
@@ -14,9 +13,8 @@ const FRESH = 60 * 60_000;
 const running = new Set<string>();
 
 /**
- * Trial mode: writes down the first reply Claude would have sent to a new lead.
- * Nothing goes to Thumbtack from here. Always Claude: OpenAI doesn't say that a
- * ChatGPT plan may be used without the owner at the screen.
+ * Trial mode: writes down the first reply the autopilot would have sent to a new lead.
+ * Nothing goes to Thumbtack from here.
  */
 export async function tryFirstReply(env: TtEnv, id: string): Promise<void> {
   const key = `${env}:${id}`;
@@ -37,8 +35,8 @@ export async function tryFirstReply(env: TtEnv, id: string): Promise<void> {
     try {
       // Another service may have answered already. Claude shouldn't see that: this is about its own first reply.
       const asked = { ...lead, messages: lead.messages.filter((m) => m.from === 'customer') };
-      const { replies } = await readChoice();
-      await save(await draftReply(asked, rules, replies.provider === 'claude' ? replies : DEFAULT_MODEL));
+      const { reply, russian, reason } = await decide(asked, rules, await unattendedModel(), 'reply');
+      await save(reply ? { reply, russian } : { silent: reason });
     } catch (e) {
       if (!(e instanceof AiError)) throw e;
       await save({ silent: e.message });

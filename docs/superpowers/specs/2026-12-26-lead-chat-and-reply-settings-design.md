@@ -32,3 +32,16 @@ Approved from a mockup on 2026-12-26. Goal: the owner answers Thumbtack leads fr
 - Differs from OpenAI's VM guide, which signs in on a laptop and copies the credentials over SSH: pasting the address needs no terminal, and the server keeps its own host ID.
 - Tokens live in `data/chatgpt.json`. They are refreshed one at a time and removed on sign-out or when OpenAI ends the session.
 - Trial mode, and automatic replies later, stay on Claude: OpenAI doesn't say a plan may be used without the owner at the screen.
+
+## Stage 3: automatic replies
+
+Off by default, switched on per business in the settings. Switching on requires filled rules, a Claude key, the Thumbtack sign-in and the owner's confirmation that the other auto-reply service is off for that business.
+
+- Only leads created after the switch, less than an hour old, from the live Thumbtack account. The sandbox never gets automatic replies.
+- At most 2 replies and 2 reminders per customer. Reminders come 2 hours after our last message and 24 hours after the first reminder, between 8 AM and 10 PM New York time. At most 40 automatic messages a day in all.
+- Before writing and again before sending, the chat is read from Thumbtack. Any message from the business that isn't ours, a changed status, "answered" or a booked slot ends it.
+- Claude decides: send, keep silent, or send and hand over. The code also refuses prices that aren't in the settings, phone numbers, emails and links.
+- "Sending" is saved before the message leaves. After a timeout or a restart in the middle nothing is repeated: the lead goes to the owner.
+- State lives with the lead (`auto`), a timer in the single server process checks it every 15 seconds. Always Claude, not the ChatGPT plan.
+- Once stopped for a customer, it never starts again for them.
+- Trial mode uses the same decision, so it shows what would be sent.

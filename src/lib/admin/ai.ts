@@ -32,6 +32,15 @@ export function leaveChatgpt(): Promise<AiChoice> {
   });
 }
 
+/**
+ * For work without the owner at the screen: always Claude. OpenAI doesn't say that
+ * a ChatGPT plan may be used that way.
+ */
+export async function unattendedModel(): Promise<AiModel> {
+  const { replies } = await readChoice();
+  return replies.provider === 'claude' ? replies : DEFAULT_MODEL;
+}
+
 /** ChatGPT counts even when its sign-in has ended: then asking it explains what to do. */
 export const canAsk = (model: AiModel) => model.provider === 'chatgpt' || hasClaude();
 

@@ -2,10 +2,22 @@ import type { Metadata } from 'next';
 import { readChoice } from '@/lib/admin/ai';
 import { chatgptState } from '@/lib/admin/chatgpt';
 import { isSignedIn } from '@/lib/admin/auth';
+import { autoEntryText, type Lead } from '@/lib/admin/leads';
+import { readLeads } from '@/lib/admin/leadStore';
+import { profileOf, type ProfileId } from '@/lib/admin/rules';
+import type { JournalLine } from './AutoSettings';
 import { readSettings } from '@/lib/admin/settingsStore';
 import AdminNav from '../AdminNav';
 import LoginForm from '../LoginForm';
 import RulesForm from './RulesForm';
+
+const JOURNAL = 50;
+
+/** The latest automatic actions for one business. */
+const journalOf = (leads: Lead[], profile: ProfileId): JournalLine[] =>
+  leads.filter((l) => l.auto && profileOf(l) === profile)
+    .flatMap((l) => l.auto!.log.map((e) => ({ at: e.at, leadId: l.id, name: l.name, what: autoEntryText(e) })))
+    .sort((a, b) => b.at.localeCompare(a.at)).slice(0, JOURNAL);
 
 export const metadata: Metadata = {
   title: 'Настройки',
@@ -16,12 +28,14 @@ export const dynamic = 'force-dynamic';
 
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ business?: string }> }) {
   const { business } = await searchParams;
+  const signedIn = await isSignedIn();
+  const { leads, lastEventAt } = await readLeads('production');
   return (
     <main lang="ru" className="min-h-[100svh] bg-neutral-50 text-text-dark">
-      {(await isSignedIn()) ? (
+      {signedIn ? (
         <>
           <AdminNav current="/admin/settings" />
-          <RulesForm initial={await readSettings()} initialAi={{ choice: await readChoice(), chatgpt: await chatgptState() }} first={business === 'computer' ? 'computer' : 'handlyr'} />
+          <RulesForm journal={{ handlyr: journalOf(leads, 'handlyr'), computer: journalOf(leads, 'computer') }} working={lastEventAt !== ''} initial={await readSettings()} initialAi={{ choice: await readChoice(), chatgpt: await chatgptState() }} first={business === 'computer' ? 'computer' : 'handlyr'} />
         </>
       ) : (
         <LoginForm />
