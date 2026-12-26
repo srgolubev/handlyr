@@ -2,6 +2,7 @@ import 'server-only';
 import { after, NextResponse } from 'next/server';
 import { planReply, runAutopilot } from './autopilot';
 import { parseEvent, type TtEnv } from './leads';
+import { notifyEvent } from './notify';
 import { checkWebhookAuth, saveEvent } from './leadStore';
 import { tryFirstReply } from './trial';
 
@@ -22,8 +23,10 @@ export async function receiveWebhook(req: Request, env: TtEnv): Promise<Response
   const automatic = await planReply(env, event);
   // After the response: Thumbtack waits only a few seconds, Claude may need longer.
   after(async () => {
+    const told = notifyEvent(env, event);
     if (event.kind === 'lead' && !automatic) await tryFirstReply(env, event.lead.id);
     await runAutopilot();
+    await told;
   });
   return NextResponse.json({ ok: true });
 }

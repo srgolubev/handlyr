@@ -122,6 +122,10 @@ export interface Lead {
   /** The customer booked a time slot right in the request. */
   slotBooked?: boolean;
   booking?: Booking;
+  /** Everything up to this moment was seen by the owner in this chat. */
+  readAt?: string;
+  /** The owner put the chat back among the unread ones. */
+  markedUnread?: true;
 }
 
 /** The customer's newest message, empty when there is none. */
@@ -166,7 +170,7 @@ export interface LeadData {
 export const emptyLeadData = (): LeadData => ({ leads: [], reviews: [], lastEventAt: '' });
 
 export type LeadEvent =
-  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt' | 'statusAt' | 'lostBy' | 'unsent' | 'rules' | 'descriptionRu' | 'trial' | 'auto' | 'booking'> }
+  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt' | 'statusAt' | 'lostBy' | 'unsent' | 'rules' | 'descriptionRu' | 'trial' | 'auto' | 'booking' | 'readAt' | 'markedUnread'> }
   | { kind: 'message'; leadId: string; name: string; message: Message }
   | { kind: 'review'; review: Review }
   | { kind: 'ignored' };
@@ -346,6 +350,28 @@ export function needsReply(l: Lead): boolean {
   const customer = l.messages.filter((m) => m.from === 'customer').map((m) => m.sentAt);
   const ours = l.messages.filter((m) => m.from === 'business').map((m) => m.sentAt);
   return latest([l.createdAt, ...customer]) > latest([l.answeredAt, ...ours]);
+}
+
+/** Until when the owner knows the chat: from opening it here, or from answering anywhere. The AI's answers don't count. */
+export const knownUntil = (l: Lead): string =>
+  latest([l.readAt ?? '', l.answeredAt, ...l.messages.filter((m) => m.from === 'business' && !isAutoSent(l, m)).map((m) => m.sentAt)]);
+
+/** What the owner hasn't seen: customer messages, a new request, or the AI handing the chat over. */
+export function unreadCount(l: Lead): number {
+  const known = knownUntil(l);
+  const messages = l.messages.filter((m) => m.from === 'customer' && m.sentAt > known).length;
+  return messages || (l.markedUnread || l.createdAt > known || (l.auto?.handoffAt ?? '') > known ? 1 : 0);
+}
+
+export const unreadChats = (leads: Lead[]): number => leads.filter((l) => unreadCount(l) > 0).length;
+
+/** The newest moment there is to see in the chat. */
+export const newest = (l: Lead): string => latest([lastActivity(l), l.auto?.handoffAt ?? '']);
+
+/** `upTo` is what the page was showing: a message that came later stays unread. */
+export function markRead(l: Lead, upTo: string): Lead {
+  const end = newest(l);
+  return { ...l, readAt: latest([l.readAt ?? '', upTo < end ? upTo : end]), markedUnread: undefined };
 }
 
 /** Customer and own texts that have no translation yet. */

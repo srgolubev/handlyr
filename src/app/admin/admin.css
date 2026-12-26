@@ -77,3 +77,6 @@
 @keyframes sheet-in {
   from { transform: translateY(40%); opacity: 0; }
 }
+
+/* The number of unread messages. */
+[data-theme] .unread { background-color: var(--color-accent-700); color: light-dark(#ffffff, #17212D); }

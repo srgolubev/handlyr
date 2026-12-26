@@ -73,7 +73,7 @@ export function updateLead(env: TtEnv, id: string, change: {
       rules: change.rules ?? lead.rules,
       answeredAt: handled ? new Date().toISOString() : lead.answeredAt,
       // The owner took over.
-      ...(handled && { auto: stopAuto(lead, change.answered ? 'Вы ответили сами.' : 'Вы сменили статус.').auto }),
+      ...(handled && { markedUnread: undefined, auto: stopAuto(lead, change.answered ? 'Вы ответили сами.' : 'Вы сменили статус.').auto }),
     });
     await data.write({ ...all, leads: all.leads.map((l) => (l === lead ? next : l)) });
     return next;

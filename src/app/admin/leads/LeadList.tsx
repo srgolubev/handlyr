@@ -2,11 +2,12 @@
 
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { isBookable, lastActivity, tabOf, type Lead, type LeadData, type LeadTab, type TtEnv } from '@/lib/admin/leads';
+import { isBookable, lastActivity, newest, tabOf, unreadChats, unreadCount, type Lead, type LeadData, type LeadTab, type TtEnv } from '@/lib/admin/leads';
 import { PROFILES, profileOf, type ProfileId } from '@/lib/admin/rules';
 import type { Booked } from '@/lib/admin/booking';
 import type { BookingForm, Said } from '@/lib/admin/bookingForm';
 import { call } from '../api';
+import { closeNotices, showUnread } from '../push';
 import Icon from '../Icon';
 import Sheet from '../Sheet';
 import Account from './Account';
@@ -78,10 +79,13 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   const [connecting, setConnecting] = useState(false);
   /** Whether "back" returns to the list, or the chat was opened by a link. */
   const pushed = useRef(false);
+  /** Just marked as unread by hand: closing the chat takes a moment, and it must not count as read again. */
+  const leaveUnread = useRef('');
   const hrefOf = (id: string) => `/admin/leads?${env === 'staging' ? 'env=staging&' : ''}lead=${encodeURIComponent(id)}`;
 
   function openChat(id: string) {
     setNotice('');
+    leaveUnread.current = '';
     // On a computer chats are switched side by side: "back" should still leave them in one step.
     if (isOpen) return window.history.replaceState(null, '', hrefOf(id));
     pushed.current = true;
@@ -93,6 +97,10 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     else window.history.replaceState(null, '', env === 'staging' ? '/admin/leads?env=staging' : '/admin/leads');
     pushed.current = false;
   }
+
+  // A tapped notification opens its chat without losing what was typed.
+  const show = useRef(openChat);
+  useEffect(() => { show.current = openChat; });
 
   // Pick up new leads while the page is open.
   useEffect(() => {
@@ -111,7 +119,17 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     }
     const timer = setInterval(refresh, 30_000);
     document.addEventListener('visibilitychange', refresh);
+    function told(e: MessageEvent) {
+      const url = typeof e.data?.open === 'string' ? new URL(e.data.open, location.origin) : null;
+      const id = url?.searchParams.get('lead');
+      if (id && env === 'production') show.current(id);
+      else if (url) location.assign(url);
+      refresh();
+    }
+    const worker = navigator.serviceWorker;
+    worker?.addEventListener('message', told);
     return () => {
+      worker?.removeEventListener('message', told);
       clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
@@ -125,6 +143,9 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     leads.forEach((l) => n[tabOf(l)]++);
     return n;
   }, [data.reviews.length, leads]);
+
+  // What the AI answered may be unread and yet wait for the customer.
+  const news = useMemo(() => new Set<Tab>(leads.filter((l) => unreadCount(l) > 0).map(tabOf)), [leads]);
 
   const q = query.trim().toLowerCase();
   const digits = q.replace(/\D/g, '');
@@ -143,6 +164,36 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     replace(lead);
     if (problem) setNotice(`${lead.name}: в админке статус сохранён, в Thumbtack нет. ${problem}`);
     return lead;
+  }
+
+  // The open chat is read as soon as the owner can see it.
+  const readId = opened && unreadCount(opened) > 0 ? opened.id : '';
+  const readUpTo = readId ? newest(opened!) : '';
+  useEffect(() => {
+    if (!readId) return;
+    function read() {
+      if (document.hidden || leaveUnread.current === readId) return;
+      closeNotices(readId);
+      // Without a connection it stays unread until the chat is opened again.
+      call<{ lead: Lead }>(`/api/admin/leads/${readId}?env=${env}`, 'PATCH', { read: readUpTo }).then(({ lead }) => replace(lead), () => {});
+    }
+    read();
+    document.addEventListener('visibilitychange', read);
+    return () => document.removeEventListener('visibilitychange', read);
+  }, [env, readId, readUpTo, replace]);
+
+  const unread = unreadChats(data.leads);
+  useEffect(() => { if (env === 'production') showUnread(unread); }, [env, unread]);
+
+  async function markUnread(id: string) {
+    leaveUnread.current = id;
+    try {
+      await update(id, { unread: true });
+      closeChat();
+    } catch (err) {
+      leaveUnread.current = '';
+      throw err;
+    }
   }
 
   const translate = useCallback(async (id: string) => {
@@ -281,6 +332,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
                   className={`min-h-11 shrink-0 rounded-full px-4 text-sm font-semibold ${active ? 'bg-primary-800 text-white' : 'text-neutral-600 hover:bg-neutral-100'}`}
                 >
                   {TABS[t].label}{counts[t] > 0 && <span className={active ? 'text-primary-200' : t === 'reply' ? 'text-accent-700' : ''}> {counts[t]}</span>}
+                  {t !== 'reply' && news.has(t) && <span role="img" aria-label="Есть непрочитанные" className="unread ml-1.5 inline-block size-2 rounded-full align-middle" />}
                 </button>
               );
             })}
@@ -323,7 +375,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
 
       {opened ? (
         <Chat
-          key={opened.id} lead={opened} onBook={jobber ? book : undefined} jobberEnded={jobberEnded} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onDelete={remove}
+          key={opened.id} lead={opened} onBook={jobber ? book : undefined} jobberEnded={jobberEnded} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onUnread={markUnread} onDelete={remove}
           photoUrl={(id, message, n, big) => `/api/admin/leads/${id}/photo?${new URLSearchParams({ env, m: message, n: String(n), ...(big && { big: '1' }) })}`}
           onTranslate={canTranslate ? translate : undefined}
           api={authorized ? {

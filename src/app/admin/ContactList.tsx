@@ -5,6 +5,7 @@ import { STATUSES, type Contact, type ContactInput, type Status } from '@/lib/ad
 import AddContact from './AddContact';
 import ContactCard from './ContactCard';
 import { call } from './api';
+import { turnOff } from './push';
 
 const TABS: Record<Status, { label: string; hint: string }> = {
   ready: { label: 'Написать', hint: 'Работа сделана, можно просить отзыв. По 5–7 сообщений в день.' },
@@ -58,6 +59,7 @@ export default function ContactList({ initial }: { initial: Contact[] }) {
 
   async function logout() {
     try {
+      await turnOff().catch(() => {}); // Signing out matters more.
       await call('/api/admin/logout', 'POST');
       window.location.reload();
     } catch (err) {

@@ -7,6 +7,7 @@ import { reread } from './conversation';
 import { decide } from './draft';
 import { editLead, readLeads } from './leadStore';
 import { isAutoSent, mergeMessages, stopAuto, type Auto, type Lead, type LeadEvent, type TtEnv } from './leads';
+import { notifyHandoff } from './notify';
 import { takenFlaw } from './offer';
 import { isReady, profileOf, rulesFor, type Rules } from './rules';
 import { readSchedule } from './scheduleStore';
@@ -46,7 +47,11 @@ const nextFollowUp = (done: number) => (done < FOLLOW_UPS.length ? iso(daytime(D
 
 const change = (id: string, edit: (auto: Auto, lead: Lead) => Partial<Auto>) =>
   editLead(ENV, id, (l) => (l.auto && !l.auto.stopped ? { ...l, auto: { ...l.auto, ...edit(l.auto, l) } } : l));
-const stop = (id: string, note: string, handoff = true) => editLead(ENV, id, (l) => stopAuto(l, note, handoff));
+async function stop(id: string, note: string, handoff = true): Promise<void> {
+  const lead = await editLead(ENV, id, (l) => stopAuto(l, note, handoff));
+  // Not awaited: a slow notification service must not hold up the next customer.
+  if (lead) void notifyHandoff(lead);
+}
 
 /** Plans what follows from a webhook event. True when automatic replies are on for this lead's business. */
 export async function planReply(env: TtEnv, event: LeadEvent): Promise<boolean> {
@@ -105,14 +110,14 @@ async function sentToday(): Promise<number> {
 
 async function step(id: string, kind: Kind, due: string): Promise<void> {
   if (Date.now() - Date.parse(due) > (kind === 'reply' ? LATEST_REPLY : LATEST_FOLLOW_UP)) {
-    return void (await stop(id, 'Сайт не работал, когда надо было ответить. Ответьте сами.'));
+    return stop(id, 'Сайт не работал, когда надо было ответить. Ответьте сами.');
   }
   const lead = await reread(ENV, id);
   if (!lead?.auto || lead.auto.stopped) return;
   const blocked = obstacle(lead);
-  if (blocked) return void (await stop(id, blocked, Boolean(lead.slotBooked)));
+  if (blocked) return stop(id, blocked, Boolean(lead.slotBooked));
   const rules = await permission(lead);
-  if (typeof rules === 'string') return void (await stop(id, rules));
+  if (typeof rules === 'string') return stop(id, rules);
 
   const known = fromCustomer(lead);
   const news = known.some((m) => !lead.auto!.seen.includes(m));
@@ -121,27 +126,27 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
   if (kind === 'reply' && !news && lead.auto.replies > 0) {
     return void (await change(id, (a) => ({ replyAt: undefined, followUpAt: a.followUpAt ?? nextFollowUp(a.followUps) })));
   }
-  if (kind === 'reply' && lead.auto.replies >= MAX_REPLIES) return void (await stop(id, 'ИИ уже ответил два раза. Дальше отвечайте сами.'));
-  if ((await sentToday()) >= DAY_LIMIT) return void (await stop(id, `За сутки ушло ${DAY_LIMIT} автоматических сообщений. Проверьте чаты.`));
+  if (kind === 'reply' && lead.auto.replies >= MAX_REPLIES) return stop(id, 'ИИ уже ответил два раза. Дальше отвечайте сами.');
+  if ((await sentToday()) >= DAY_LIMIT) return stop(id, `За сутки ушло ${DAY_LIMIT} автоматических сообщений. Проверьте чаты.`);
 
   const times = !(await mayOffer()) ? 'off' : kind === 'reply' ? await freeTimes(lead) : null;
   const { reply, russian, offers, finished, reason } = await decide(lead, rules, await unattendedModel(), kind, times);
-  if (!reply) return void (await stop(id, reason));
+  if (!reply) return stop(id, reason);
 
   // The AI took a while. Look again before anything goes out.
   const latest = await reread(ENV, id);
   if (!latest?.auto || latest.auto.stopped) return;
   const changed = obstacle(latest);
-  if (changed) return void (await stop(id, changed, Boolean(latest.slotBooked)));
+  if (changed) return stop(id, changed, Boolean(latest.slotBooked));
   const wrote = (l: Lead) => fromCustomer(l).length !== known.length;
   const later = () => ({ replyAt: iso(Date.now() + QUIET), followUpAt: undefined });
   if (wrote(latest)) return void (await change(id, later));
   // A time may have been taken meanwhile. Before the last question: nothing slow may come between it and sending.
   const taken = offers.length > 0 && takenFlaw(offers, await freeTimes(latest));
-  if (taken) return void (await stop(id, taken));
+  if (taken) return stop(id, taken);
   const still = await permission(latest);
-  if (typeof still === 'string') return void (await stop(id, still));
-  if (offers.length && !(await mayOffer())) return void (await stop(id, 'Предложения времени в автоответах выключены, ответ не отправлен.'));
+  if (typeof still === 'string') return stop(id, still);
+  if (offers.length && !(await mayOffer())) return stop(id, 'Предложения времени в автоответах выключены, ответ не отправлен.');
 
   // Written down first: after a crash it must not go out a second time.
   let mine = false;
@@ -157,7 +162,7 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
     message = await sendMessage(ENV, id, reply);
   } catch (e) {
     if (!(e instanceof ThumbtackError)) throw e;
-    return void (await stop(id, `Не удалось отправить ответ. ${e.message}.`));
+    return stop(id, `Не удалось отправить ответ. ${e.message}.`);
   }
   const at = iso(Date.now());
   const saved = await editLead(ENV, id, (l) => {
@@ -182,18 +187,19 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
   if (saved && finished) await stop(id, reason || 'ИИ передал заявку вам.');
 }
 
-const failed = (id: string, e: unknown) => {
+async function failed(id: string, e: unknown): Promise<void> {
   const known = e instanceof AiError || e instanceof ThumbtackError;
   if (!known) console.error('Automatic reply failed:', (e as Error).name);
   const note = known ? (e as Error).message : 'Ошибка на сайте';
-  return editLead(ENV, id, (l) => {
+  const lead = await editLead(ENV, id, (l) => {
     if (!l.auto || l.auto.stopped) return l;
     const tries = (l.auto.tries ?? 0) + 1;
     if (l.auto.sending || tries >= MAX_TRIES) return stopAuto(l, `Ответ не отправлен. ${note}.`, true);
     const again = iso(Date.now() + 2 * MINUTE);
     return { ...l, auto: { ...l.auto, tries, ...(l.auto.replyAt ? { replyAt: again } : { followUpAt: again }) } };
   });
-};
+  if (lead) void notifyHandoff(lead);
+}
 
 // Shared through globalThis: routes and the timer may each load their own copy of this module.
 const shared = globalThis as typeof globalThis & { __autopilotBusy?: Set<string>; __autopilotTimer?: NodeJS.Timeout };

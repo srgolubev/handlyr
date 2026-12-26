@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { LEAD_STATUSES, stopAuto } from '@/lib/admin/leads';
+import { LEAD_STATUSES, markRead, stopAuto } from '@/lib/admin/leads';
 import { PROFILES } from '@/lib/admin/rules';
 import { deleteLead, editLead, readLeads, updateLead } from '@/lib/admin/leadStore';
 import { reportStatus } from '@/lib/admin/report';
@@ -17,6 +17,15 @@ export const PATCH = (req: Request, { params }: Ctx) => adminRoute(req, async (e
   }
   if (body?.stopAuto === true) {
     const lead = await editLead(env, id, (l) => stopAuto(l, 'Вы остановили автоответы в этом чате.'));
+    return lead ? NextResponse.json({ lead }) : bad('Лид не найден', 404);
+  }
+  if (typeof body?.read === 'string' && !Number.isNaN(Date.parse(body.read))) {
+    const upTo = new Date(body.read).toISOString();
+    const lead = await editLead(env, id, (l) => markRead(l, upTo));
+    return lead ? NextResponse.json({ lead }) : bad('Лид не найден', 404);
+  }
+  if (body?.unread === true) {
+    const lead = await editLead(env, id, (l) => ({ ...l, markedUnread: true }));
     return lead ? NextResponse.json({ lead }) : bad('Лид не найден', 404);
   }
   const rules = PROFILES.find((p) => p.id === body?.rules)?.id;

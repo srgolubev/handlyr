@@ -10,6 +10,7 @@ import AiSettings, { modelName, type Ai } from './AiSettings';
 import TryOut from './TryOut';
 import JobberSettings, { type Jobber } from './JobberSettings';
 import ScheduleSettings from './ScheduleSettings';
+import NotificationSettings from './NotificationSettings';
 import ThemeSettings from './ThemeSettings';
 
 const FIELDS: Record<keyof Rules, { label: string; hint: string; rows: string }> = {
@@ -94,6 +95,7 @@ export default function RulesForm({ initial, first, initialAi, journal, working,
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-6">
+    <NotificationSettings />
     <ThemeSettings theme={theme} />
     <form onSubmit={save}>
       <h1 className="font-heading text-2xl font-extrabold text-primary-800">Настройки ответов</h1>

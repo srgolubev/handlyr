@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { formatPhone, normalizePhone } from '@/lib/admin/contacts';
-import { autoEntryText, confirmationProblem, isAutoSent, isBookable, needsReply, untranslated, type Lead, type LeadStatus } from '@/lib/admin/leads';
+import { autoEntryText, confirmationProblem, isAutoSent, isBookable, knownUntil, needsReply, untranslated, type Lead, type LeadStatus } from '@/lib/admin/leads';
 import { PROFILES, profileName, profileOf, rulesFor, type ProfileId } from '@/lib/admin/rules';
 import { visitTimes } from '@/lib/admin/visitTimes';
 import Icon from '../Icon';
@@ -40,7 +40,7 @@ export interface Suggestion {
   noSchedule?: boolean;
 }
 
-export type LeadChange = { status?: LeadStatus; lostBy?: Lead['lostBy']; answered?: true; resend?: true; rules?: ProfileId; stopAuto?: true };
+export type LeadChange = { status?: LeadStatus; lostBy?: Lead['lostBy']; answered?: true; resend?: true; rules?: ProfileId; stopAuto?: true; read?: string; unread?: true };
 
 function Text({ text, ru, light = false }: { text: string; ru?: string; light?: boolean }) {
   return (
@@ -51,11 +51,13 @@ function Text({ text, ru, light = false }: { text: string; ru?: string; light?: 
   );
 }
 
-export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete, photoUrl, onTranslate, api, onBook, jobberEnded }: {
+export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread, onDelete, photoUrl, onTranslate, api, onBook, jobberEnded }: {
   lead: Lead;
   statusLabel: string;
   onBack: () => void;
   onUpdate: (id: string, change: LeadChange) => Promise<Lead>;
+  /** Leaves the chat and puts it back among the unread ones. */
+  onUnread: (id: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   /** Photo `n` of a message, or of the request itself when `message` is empty. */
   photoUrl: (id: string, message: string, n: number, big?: boolean) => string;
@@ -85,6 +87,12 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
   const [thinking, setThinking] = useState(false);
   const [wish, setWish] = useState('');
   const [untranslatable, setUntranslatable] = useState('');
+  /** Where the new messages began when the chat was opened. Stays there while it's being read. */
+  const [firstNew] = useState(() => {
+    const known = knownUntil(l);
+    const i = l.messages.findIndex((m) => m.from === 'customer' && m.sentAt > known);
+    return i > 0 ? l.messages[i].id : '';
+  });
   const translating = useRef(false);
   const opened = useRef(false);
   const screen = useRef<HTMLDivElement>(null);
@@ -308,6 +316,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
                 return (
                   <Fragment key={m.id}>
                     {newDay && <li className={`${SERVICE} mb-2 ${prev ? 'mt-4' : ''}`}>{date}</li>}
+                    {m.id === firstNew && <li className={`${SERVICE} my-2 font-semibold text-primary-700`}>Новые сообщения</li>}
                     <li className={`${BUBBLE} ${ours ? OURS : THEIRS} ${newDay ? '' : prev.from === m.from ? 'mt-1' : 'mt-3'}`}>
                       <span className="sr-only">{ours ? 'Вы: ' : 'Клиент: '}</span>
                       {m.text && <Text text={m.text} ru={translate ? m.ru : undefined} light={ours} />}
@@ -435,6 +444,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
             {ACTIONS[l.status].map((a) => (
               <button key={a.to} disabled={busy} onClick={() => (api && a.to === 'lost' ? setSheet('refuse') : change({ status: a.to }))} className={ITEM}>{a.label}</button>
             ))}
+            <button disabled={busy} onClick={() => run(() => onUnread(l.id))} className={ITEM}>Отметить непрочитанным</button>
             {onTranslate && (
               <button role="switch" aria-checked={translate} onClick={() => { setUntranslatable(''); setTranslation(!translate); }} className={ITEM}>
                 Перевод на русский
