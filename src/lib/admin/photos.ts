@@ -16,28 +16,29 @@ function allowed(link: string): boolean {
   return protocol === 'https:' && port === '' && hostname.endsWith('.thumbtack.com');
 }
 
-async function download({ url }: Attachment, timeout: number): Promise<{ body: Buffer; type: string } | null> {
-  if (!allowed(url)) return null;
+async function download({ url }: Attachment, timeout: number): Promise<{ body: Buffer; type: string }> {
+  if (!allowed(url)) throw new Error('link');
   const res = await fetch(url, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(timeout) });
-  if (!res.ok || Number(res.headers.get('content-length')) > MAX_BYTES) return null;
+  if (!res.ok) throw new Error(String(res.status));
+  if (Number(res.headers.get('content-length')) > MAX_BYTES) throw new Error('size');
   const body = Buffer.from(await res.arrayBuffer());
-  return body.length > MAX_BYTES ? null : { body, type: res.headers.get('content-type') ?? '' };
+  if (body.length > MAX_BYTES) throw new Error('size');
+  return { body, type: res.headers.get('content-type') ?? '' };
 }
 
 /** Upright, and no larger than `side`. Everything hidden in the file, like the place it was taken, is dropped. */
 const shrink = (body: Buffer, side: number) =>
   sharp(body).rotate().resize(side, side, { fit: 'inside', withoutEnlargement: true }).flatten({ background: '#fff' }).jpeg({ quality: 80 }).toBuffer();
 
-/** A photo for the page, or null when it can't be shown. */
-export async function photoFor(file: Attachment, side: number): Promise<{ body: Buffer; type: string } | null> {
+/** A photo for the page, or a short reason why there is none. */
+export async function photoFor(file: Attachment, side: number): Promise<{ body: Buffer; type: string } | string> {
   try {
     const got = await download(file, 20_000);
-    if (!got) return null;
     // iPhone's HEIC can't be read here, but Safari shows it as it is.
     if (/^image\/hei[cf]\b/.test(got.type) || /\.hei[cf]$/i.test(file.name)) return { body: got.body, type: 'image/heic' };
     return { body: await shrink(got.body, side), type: 'image/jpeg' };
-  } catch {
-    return null;
+  } catch (e) {
+    return (e as Error).message.slice(0, 60);
   }
 }
 
@@ -46,7 +47,7 @@ export async function photosForAi(files: Attachment[]): Promise<string[]> {
   const all = await Promise.all(files.map(async (file) => {
     try {
       const got = await download(file, 5000);
-      return got && (await shrink(got.body, 1280)).toString('base64');
+      return (await shrink(got.body, 1280)).toString('base64');
     } catch {
       return null;
     }

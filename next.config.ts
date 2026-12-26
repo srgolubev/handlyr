@@ -9,7 +9,8 @@ const adminHeaders = [
       "default-src 'self'",
       `script-src 'self' 'unsafe-inline'${process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : ""}`,
       "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data:",
+      // Thumbtack gives some photos only to a browser, not to our server.
+      "img-src 'self' data: https://www.thumbtack.com",
       "connect-src 'self'",
       "object-src 'none'",
       "base-uri 'none'",

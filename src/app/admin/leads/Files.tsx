@@ -8,11 +8,11 @@ export type PhotoUrl = (n: number, big?: boolean) => string;
 
 /** Files of one message: photos as small pictures that open over the chat, the rest as links. */
 export default function Files({ list, light = false, photoUrl }: { list: Attachment[]; light?: boolean; photoUrl: PhotoUrl }) {
-  const [broken, setBroken] = useState<number[]>([]);
+  /** How many ways to load each photo have failed: first through our site, then straight from Thumbtack. */
+  const [failed, setFailed] = useState<Record<number, number>>({});
   const [shown, setShown] = useState<number | null>(null);
-  const drop = (n: number) => setBroken((b) => (b.includes(n) ? b : [...b, n]));
-  const all = list.map((file, n) => ({ ...file, n }));
-  const photos = all.filter((f) => isPhoto(f) && !broken.includes(f.n));
+  const all = list.map((file, n) => ({ ...file, n, direct: Boolean(failed[n]) }));
+  const photos = all.filter((f) => isPhoto(f) && (failed[f.n] ?? 0) < 2);
   const others = all.filter((f) => !photos.includes(f));
   const one = photos.length === 1;
 
@@ -20,18 +20,21 @@ export default function Files({ list, light = false, photoUrl }: { list: Attachm
     <>
       {photos.length > 0 && (
         <ul className={`my-1.5 grid gap-1 ${one ? 'w-60' : photos.length === 2 || photos.length === 4 ? 'w-64 grid-cols-2' : 'w-72 grid-cols-3'} max-w-full`}>
-          {photos.map((f, i) => (
+          {photos.map((f, i) => {
+            const fail = () => setFailed((now) => ({ ...now, [f.n]: f.direct ? 2 : 1 }));
+            return (
             <li key={f.n}>
               <button type="button" onClick={() => setShown(f.n)} aria-label={`Открыть фото ${i + 1} из ${photos.length}`} className={`block w-full overflow-hidden rounded-xl ${one ? 'aspect-[4/3]' : 'aspect-square'} ${light ? 'bg-white/15' : 'bg-primary-100'}`}>
                 {/* eslint-disable-next-line @next/next/no-img-element -- private, already resized */}
                 <img
-                  src={photoUrl(f.n)} alt="" loading="lazy" className="size-full object-cover" onError={() => drop(f.n)}
+                  key={String(f.direct)} src={f.direct ? f.url : photoUrl(f.n)} alt="" loading="lazy" className="size-full object-cover" onError={fail}
                   // It may have failed before the page came alive, and then there is no event.
-                  ref={(img) => { if (img?.complete && !img.naturalWidth) drop(f.n); }}
+                  ref={(img) => { if (img?.complete && !img.naturalWidth) fail(); }}
                 />
               </button>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
       {others.map((f) => (
@@ -50,7 +53,7 @@ export default function Files({ list, light = false, photoUrl }: { list: Attachm
 const ROUND = 'flex size-11 items-center justify-center rounded-full bg-black/50 text-white hover:bg-black/70';
 
 /** Photos over the whole screen: swipe or arrows for the next one, a tap makes it larger. */
-function Viewer({ photos, first, photoUrl, onClose }: { photos: { n: number }[]; first: number; photoUrl: PhotoUrl; onClose: () => void }) {
+function Viewer({ photos, first, photoUrl, onClose }: { photos: { n: number; url: string; direct: boolean }[]; first: number; photoUrl: PhotoUrl; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const strip = useRef<HTMLDivElement>(null);
   const start = Math.max(0, photos.findIndex((p) => p.n === first));
@@ -83,7 +86,7 @@ function Viewer({ photos, first, photoUrl, onClose }: { photos: { n: number }[];
         className={`flex h-full snap-x snap-mandatory [scrollbar-width:none] ${zoom ? 'overflow-hidden' : 'overflow-x-auto'}`}
       >
         {photos.map((p, i) => (
-          <Slide key={p.n} src={photoUrl(p.n, true)} near={Math.abs(i - at) < 2} zoom={zoom && i === at} onZoom={setZoom} onClose={close} />
+          <Slide key={p.n} sources={p.direct ? [p.url] : [photoUrl(p.n, true), p.url]} near={Math.abs(i - at) < 2} zoom={zoom && i === at} onZoom={setZoom} onClose={close} />
         ))}
       </div>
       <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between px-3 pt-[max(0.75rem,env(safe-area-inset-top))] *:pointer-events-auto">
@@ -98,9 +101,11 @@ function Viewer({ photos, first, photoUrl, onClose }: { photos: { n: number }[];
 
 const ZOOM = 2.5;
 
-function Slide({ src, near, zoom, onZoom, onClose }: { src: string; near: boolean; zoom: boolean; onZoom: (on: boolean) => void; onClose: () => void }) {
+function Slide({ sources, near, zoom, onZoom, onClose }: { sources: string[]; near: boolean; zoom: boolean; onZoom: (on: boolean) => void; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
-  const [state, setState] = useState<'loading' | 'ready' | 'broken'>('loading');
+  const [ready, setReady] = useState(false);
+  const [tried, setTried] = useState(0);
+  const src = sources[tried];
   /** The size on screen before zooming, and the point that was tapped, from 0 to 1. */
   const [from, setFrom] = useState({ width: 0, x: 0.5, y: 0.5 });
 
@@ -121,11 +126,11 @@ function Slide({ src, near, zoom, onZoom, onClose }: { src: string; near: boolea
       ref={box} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
       className={`relative flex h-full w-full shrink-0 snap-center ${zoom ? 'overflow-auto' : 'overflow-hidden'}`}
     >
-      {state !== 'ready' && <p role="status" className="pointer-events-none absolute inset-0 m-auto h-fit w-fit text-sm">{state === 'broken' ? 'Фото не открылось' : 'Загружаем фото…'}</p>}
-      {near && state !== 'broken' && (
+      {!ready && <p role="status" className="pointer-events-none absolute inset-0 m-auto h-fit w-fit text-sm">{src ? 'Загружаем фото…' : 'Фото не открылось'}</p>}
+      {near && src && (
         // eslint-disable-next-line @next/next/no-img-element -- private, already resized
         <img
-          src={src} alt="Фото клиента" onLoad={() => setState('ready')} onError={() => setState('broken')} onClick={tap}
+          src={src} alt="Фото клиента" onLoad={() => setReady(true)} onError={() => setTried(tried + 1)} onClick={tap}
           style={zoom ? { width: from.width * ZOOM } : undefined}
           className={`m-auto ${zoom ? 'max-w-none shrink-0 cursor-zoom-out' : 'max-h-full max-w-full cursor-zoom-in object-contain'}`}
         />
