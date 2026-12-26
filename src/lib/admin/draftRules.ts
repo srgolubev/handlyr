@@ -46,11 +46,11 @@ const UNTOLD_VISIT = `BOOKED VISIT: "booked_visit" is planned in the owner's cal
 const ONE_REPLY = `Return two fields:
 - reply: the message to the customer, in natural American English, written as the owner.
 - russian: a faithful Russian translation of that reply, so the owner can check it.`;
-const SEVERAL_REPLIES = `The owner picks one of several replies. Return "ideas": three complete messages that the owner could send next, the best one first. Each takes the conversation in a different direction, such as moving to a visit, asking the most useful missing detail, or answering about the price. The same message in other words is not a new idea. All of them follow every rule and setting below, and each one answers what the customer asked. If only one or two directions make sense, for example when the customer declined, return fewer. Each idea has:
+const SEVERAL_REPLIES = `The owner picks one of several replies. Return "first", "second" and "third": three complete messages that the owner could send next, the best one first. Always write all three, also when one seems clearly right: the owner wants a real choice. Each takes the conversation in a different direction, such as moving to a visit, asking the most useful missing detail, or answering about the price. The same message in other words is not a new idea. All of them follow every rule and setting below, and each one answers what the customer asked. Only when the customer declined, hired someone else or said goodbye, leave the texts of the second and third empty. Each of the three has:
 - title: its direction in Russian, one to three words, such as "Предложить визит", "Уточнить размер" or "Назвать цену".
 - reply: the message to the customer, in natural American English, written as the owner.
 - russian: a faithful Russian translation of that reply, so the owner can check it.
-What is said below about "reply", "russian" and "offers" is true for each idea on its own.`;
+What is said below about "reply", "russian" and "offers" is true for each of the three on its own.`;
 
 /** What stays true for any business, whatever the settings say. */
 const CORE = `You draft replies for the owner of a small service business. Customers write to the owner on Thumbtack. The owner reads every draft, edits it if needed, and sends it.

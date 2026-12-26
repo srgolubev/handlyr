@@ -363,22 +363,24 @@ test('a draft with a flaw is kept, with a warning', async () => {
 test('a few replies to choose from, checked one by one', async () => {
   const slots: Slot[] = [{ start: Date.parse('2026-12-29T10:00:00-05:00'), end: Date.parse('2026-12-29T12:00:00-05:00') }];
   const idea = (title: string, a: Answer) => ({ title, reply: a.reply, russian: a.russian, offers: a.offers });
-  const give = (ideas: unknown) => { answer = { ideas } as unknown as Answer; };
+  const give = (first?: unknown, second?: unknown, third?: unknown) => { answer = { first, second, third } as unknown as Answer; };
   const ideas = (seen: string[] = []) => replyIdeas(savedLead(), emptyRules(), DEFAULT_MODEL, seen, slots);
-  give([idea('Предложить визит', OFFER), idea('Уточнить размер', PLAIN), idea('Повтор', PLAIN), idea('Пусто', { ...PLAIN, reply: ' ' }), idea('Время', { ...PLAIN, reply: 'I can come Friday at 9 AM.' }), idea('Лишний', { ...PLAIN, reply: 'Fourth' })]);
+  give(idea('Предложить визит', OFFER), idea('Уточнить размер', PLAIN), idea('Время', { ...PLAIN, reply: 'I can come Friday at 9 AM.' }));
   assert.deepEqual(await ideas(), [
     { title: 'Предложить визит', reply: SENT, russian: SENT_RU },
     { title: 'Уточнить размер', reply: PLAIN.reply, russian: 'Перевод' },
     { title: 'Время', reply: 'I can come Friday at 9 AM.', russian: 'Перевод', warning: 'ИИ назвал время, которого нет среди свободных. Проверьте его.' },
   ]);
-  assert.match(question.system, /Return "ideas": three complete messages/);
+  assert.deepEqual(question.schema.required, ['first', 'second', 'third']);
+  assert.match(question.system, /Always write all three/);
   assert.doesNotMatch(question.system, /Return two fields/);
   assert.match(question.system, /NATURAL: [\s\S]*HONESTY:/);
   assert.doesNotMatch(question.text, /already_seen/);
   await ideas(['Old reply']);
   assert.match(question.text, /<already_seen>\n\[\n "Old reply"\n\]\n<\/already_seen>/);
-  give([]);
-  await assert.rejects(ideas(), /ИИ не смог/);
+  // Nothing more to say, or the same again.
+  give(idea('Попрощаться', PLAIN), idea('Повтор', PLAIN), idea('', { ...PLAIN, reply: ' ' }));
+  assert.equal((await ideas()).length, 1);
   give('nonsense');
   await assert.rejects(ideas(), /ИИ не смог/);
 });

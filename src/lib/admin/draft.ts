@@ -31,18 +31,14 @@ const SCHEMA = {
   required: ['reply', 'russian', 'offers'],
   additionalProperties: false,
 };
+/** Fields of their own: asked for a list, the AI often stops after one. */
+const IDEAS = ['first', 'second', 'third'] as const;
 const IDEAS_SCHEMA = {
   type: 'object',
-  properties: {
-    ideas: {
-      type: 'array',
-      items: { ...SCHEMA, properties: { title: { type: 'string' }, ...SCHEMA.properties }, required: ['title', ...SCHEMA.required] },
-    },
-  },
-  required: ['ideas'],
+  properties: Object.fromEntries(IDEAS.map((n) => [n, { ...SCHEMA, properties: { title: { type: 'string' }, ...SCHEMA.properties }, required: ['title', ...SCHEMA.required] }])),
+  required: [...IDEAS],
   additionalProperties: false,
 };
-const MAX_IDEAS = 3;
 const MAX_PHOTOS = 4;
 
 /** The visit scheduled from here, until it's over. Only while Jobber has it at the same time: the owner may move or cancel it there. */
@@ -117,18 +113,19 @@ export async function replyIdeas(lead: Lead, rules: Rules, model: AiModel, seen:
   const task = [
     slots && nowInNewYork(),
     seen.length > 0 && `<already_seen>\n${JSON.stringify(seen, null, 1)}\n</already_seen>\n\nThe owner has seen these and wants different ones.`,
-    'Write the ideas for the next message to this customer.',
+    'Write the three replies to choose from.',
   ].filter(Boolean).join('\n\n');
-  const { ideas } = await askJson<{ ideas?: (Raw & { title?: unknown })[] }>(model, {
+  const got = await askJson<Partial<Record<string, Raw & { title?: unknown }>> | null>(model, {
     system: systemPrompt(rules, slots !== null, visit, true), schema: IDEAS_SCHEMA, ...(await ask(lead, task, slots, visit)),
   });
-  const list = (Array.isArray(ideas) ? ideas : []).flatMap((idea) => {
-    const draft = finish(idea ?? {}, lead, slots, visit);
+  const list = IDEAS.flatMap((n) => {
+    const idea = got?.[n] ?? {};
+    const draft = finish(idea, lead, slots, visit);
     return draft ? [{ title: typeof idea.title === 'string' ? idea.title.trim().slice(0, 40) : '', ...draft }] : [];
   });
   const different = list.filter((idea, i) => list.findIndex((other) => other.reply === idea.reply) === i);
   if (!different.length) throw new AiError(NO_REPLY);
-  return different.slice(0, MAX_IDEAS);
+  return different;
 }
 
 /** What to do without the owner. An empty `reply` means keep silent. */
