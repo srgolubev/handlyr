@@ -20,13 +20,17 @@ interface Tokens {
   refresh: string;
   /** Milliseconds. */
   expiresAt: number;
-  /** Jobber took the access back. A new sign-in is needed. */
+  /** Jobber took the access back or refused to renew it. A new sign-in is needed. */
   ended?: boolean;
 }
 const noTokens = (): Tokens => ({ access: '', refresh: '', expiresAt: 0 });
 const file = jsonFile<Tokens>('jobber-tokens.json', noTokens);
 
-export const jobberReady = async () => hasKeys() && (await file.read()).refresh !== '';
+export async function jobberReady() {
+  if (!hasKeys()) return false;
+  const { refresh, ended } = await file.read();
+  return refresh !== '' && !ended;
+}
 export const jobberEnded = async () => hasKeys() && (await file.read()).ended === true;
 
 /**
@@ -103,7 +107,7 @@ async function requestTokens(form: Record<string, string>): Promise<Tokens> {
     body: new URLSearchParams({ ...form, client_id: clientId!, client_secret: secret! }),
     signal: AbortSignal.timeout(15_000),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => null)) ?? {};
   if (!res.ok || typeof body.access_token !== 'string') {
     const code = typeof body.error === 'string' ? body.error : '';
     throw new JobberError(`Jobber не выдал доступ (${String(body.error ?? res.status).slice(0, 60)})`, res.status, code);
@@ -126,13 +130,12 @@ function accessToken(stale = ''): Promise<string> {
       await file.write({ ...next, refresh: next.refresh || now.refresh });
       return next.access;
     } catch (e) {
-      // Anything else, such as wrong keys, leaves tokens that may still be good.
-      // `invalid_grant` means the grant itself is gone, not just this attempt.
-      if (e instanceof JobberError && e.oauthError === 'invalid_grant') {
-        await file.write({ ...noTokens(), ended: true });
-        throw new JobberError('Доступ к Jobber закончился. Войдите в Jobber заново', e.status, e.oauthError);
-      }
-      throw e;
+      // `invalid_grant` means the grant itself is gone. A 401 with another code may be wrong keys on the server,
+      // so the tokens are kept. Anything else says nothing about the sign-in.
+      if (!(e instanceof JobberError) || (e.oauthError !== 'invalid_grant' && e.status !== 401)) throw e;
+      console.error(`Jobber refresh: ${e.status}${/^\w{1,60}$/.test(e.oauthError) ? ` ${e.oauthError}` : ''}`);
+      await file.write(e.oauthError === 'invalid_grant' ? { ...noTokens(), ended: true } : { ...now, ended: true });
+      throw new JobberError('Доступ к Jobber закончился. Войдите в Jobber заново', e.status, e.oauthError);
     }
   });
 }

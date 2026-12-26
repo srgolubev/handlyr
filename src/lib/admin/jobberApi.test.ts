@@ -25,6 +25,7 @@ const file = path.join(dir, 'jobber-tokens.json');
 const store = (access: string, expiresIn: number, refresh = 'first') =>
   writeFileSync(file, JSON.stringify({ access, refresh, expiresAt: Date.now() + expiresIn }));
 const stored = () => JSON.parse(readFileSync(file, 'utf8')) as { access: string; refresh: string };
+const ENDED = 'Доступ к Jobber закончился. Войдите в Jobber заново';
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 type Handler = (init: RequestInit) => Response | Promise<Response>;
@@ -116,22 +117,103 @@ test('a 401 from the API refreshes once and repeats', async () => {
   assert.equal(apiRequests.length, 2);
 });
 
-test('invalid_grant signs out, wrong keys keep the tokens', async () => {
+test('invalid_grant signs out, a 401 keeps the tokens but ends the sign-in', async () => {
   store('old-access', -1);
   token = () => json({ error: 'invalid_client' }, 401);
   assert.equal((await caught(jobber('query { a }'))).status, 401);
   assert.equal(stored().refresh, 'first');
+  assert.deepEqual([await jobberEnded(), await jobberReady()], [true, false]);
 
+  store('old-access', -1);
   token = () => json({ error: 'invalid_grant_type' }, 400); // another code, not a lost grant
   assert.equal((await caught(jobber('query { a }'))).oauthError, 'invalid_grant_type');
   assert.equal(stored().refresh, 'first');
+  assert.equal(await jobberEnded(), false);
 
   token = () => json({ error: 'invalid_grant' }, 400);
   const lost = await caught(jobber('query { a }'));
-  assert.equal(lost.message, 'Доступ к Jobber закончился. Войдите в Jobber заново');
+  assert.equal(lost.message, ENDED);
   assert.equal(lost.oauthError, 'invalid_grant');
+  assert.equal(stored().refresh, '');
   assert.equal(await jobberReady(), false);
   assert.equal(await jobberEnded(), true);
+});
+
+test('a 401 to a refresh ends the sign-in whatever the body says', async () => {
+  const answers: [Handler, string][] = [
+    [() => new Response('', { status: 401 }), ''],
+    [() => new Response('<html>private</html>', { status: 401 }), ''],
+    [() => json(null, 401), ''],
+    [() => json({ error: 'invalid_client', error_description: 'private detail' }, 401), 'invalid_client'],
+    [() => json({ error: 'private text' }, 401), 'private text'],
+  ];
+  for (const [answer, code] of answers) {
+    store('old-access', -1);
+    const before = stored();
+    token = answer;
+    log.mock.resetCalls();
+    const refused = await caught(jobber('query Q { a }'));
+    assert.deepEqual([refused.message, refused.status, refused.oauthError], [ENDED, 401, code]);
+    assert.deepEqual(stored(), { ...before, ended: true });
+    assert.deepEqual([await jobberEnded(), await jobberReady()], [true, false]);
+    const line = code === 'invalid_client' ? 'Jobber refresh: 401 invalid_client' : 'Jobber refresh: 401';
+    assert.deepEqual(log.mock.calls.map((c) => c.arguments), [[line], ['Jobber API Q: 401']]);
+  }
+  assert.equal(apiRequests.length, 0);
+});
+
+test('a refresh refused after the API refused the token ends the sign-in too', async () => {
+  api = () => json({}, 401);
+  token = () => new Response('', { status: 401 });
+  assert.equal((await caught(jobber('query { a }'))).message, ENDED);
+  assert.equal(await jobberEnded(), true);
+});
+
+test('two calls at once during a refusal both fail and keep the tokens', async () => {
+  store('old-access', -1);
+  const before = stored();
+  token = () => later(new Response('', { status: 401 }), 10);
+  const errors = await Promise.all([caught(jobber('query { a }')), caught(jobber('query { a }'))]);
+  assert.deepEqual(errors.map((e) => e.message), [ENDED, ENDED]);
+  assert.deepEqual(stored(), { ...before, ended: true });
+  assert.equal(log.mock.calls.filter((c) => c.arguments[0] === 'Jobber refresh: 401').length, tokenRequests.length);
+  assert.equal(apiRequests.length, 0);
+});
+
+test('a refresh that failed in another way leaves the file alone', async () => {
+  const failures: Handler[] = [
+    () => new Response('', { status: 503 }),
+    () => new Response('', { status: 429 }),
+    () => json({ error: 'invalid_request' }, 400),
+    () => { throw new DOMException('timed out', 'TimeoutError'); },
+    () => { throw new TypeError('network'); },
+  ];
+  for (const failure of failures) {
+    store('old-access', -1);
+    const before = readFileSync(file, 'utf8');
+    token = failure;
+    await caught(jobber('query { a }'));
+    assert.equal(readFileSync(file, 'utf8'), before);
+    assert.deepEqual([await jobberEnded(), await jobberReady()], [false, true]);
+  }
+});
+
+test('a later refresh or sign-in clears the mark of a refusal', async () => {
+  const refuse = async () => {
+    store('old-access', -1);
+    token = () => new Response('', { status: 401 });
+    await caught(jobber('query { a }'));
+    assert.equal(await jobberEnded(), true);
+    token = () => json({ access_token: 'new-access', refresh_token: 'second' });
+  };
+  await refuse(); // the keys on the server are right again
+  await jobber('query { a }');
+  assert.deepEqual([await jobberEnded(), await jobberReady()], [false, true]);
+
+  await refuse();
+  const state = (await pressSignIn()).searchParams.get('state');
+  assert.equal(await finish(`code=abc&state=${state}`), '/admin/settings?jobber=ok#jobber');
+  assert.deepEqual([await jobberEnded(), await jobberReady()], [false, true]);
 });
 
 test('only a lost sign-in counts as ended, until the next one', async () => {
@@ -211,7 +293,7 @@ test('timeouts and failed refreshes are logged the same way', async () => {
   store('old-access', -1);
   token = () => json({ error: 'invalid_client', error_description: 'private detail' }, 401);
   await caught(jobber('query Visits { a }'));
-  assert.deepEqual(lines(), [['Jobber API Slow: 0'], ['Jobber API Visits: 401']]);
+  assert.deepEqual(lines(), [['Jobber API Slow: 0'], ['Jobber refresh: 401 invalid_client'], ['Jobber API Visits: 401']]);
 });
 
 test('an unknown outcome is told apart from a request that was refused or never sent', async () => {

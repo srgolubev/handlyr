@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { readChoice } from '@/lib/admin/ai';
 import { chatgptState } from '@/lib/admin/chatgpt';
-import { jobberReady } from '@/lib/admin/jobberApi';
+import { jobberEnded, jobberReady } from '@/lib/admin/jobberApi';
 import { isSignedIn } from '@/lib/admin/auth';
 import { autoEntryText, type Lead } from '@/lib/admin/leads';
 import { readLeads } from '@/lib/admin/leadStore';
@@ -37,7 +37,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     <main lang="ru" className="min-h-[100svh] bg-neutral-50 text-text-dark">
       {signedIn ? (
         <AdminShell current="/admin/settings">
-          <RulesForm theme={await readTheme()} journal={{ handlyr: journalOf(leads, 'handlyr'), computer: journalOf(leads, 'computer') }} working={lastEventAt !== ''} initial={await readSettings()} schedule={await readSchedule()} initialAi={{ choice: await readChoice(), chatgpt: await chatgptState() }} first={business === 'computer' ? 'computer' : 'handlyr'} jobber={{ connected: await jobberReady(), result: typeof jobber === 'string' ? jobber : '' }} />
+          <RulesForm theme={await readTheme()} journal={{ handlyr: journalOf(leads, 'handlyr'), computer: journalOf(leads, 'computer') }} working={lastEventAt !== ''} initial={await readSettings()} schedule={await readSchedule()} initialAi={{ choice: await readChoice(), chatgpt: await chatgptState() }} first={business === 'computer' ? 'computer' : 'handlyr'} jobber={{ connected: await jobberReady(), ended: await jobberEnded(), result: typeof jobber === 'string' ? jobber : '' }} />
         </AdminShell>
       ) : (
         <LoginForm />

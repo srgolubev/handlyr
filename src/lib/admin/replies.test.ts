@@ -318,6 +318,23 @@ test('a draft says that times are missing, also after the Jobber sign-in ended',
   assert.equal(await noSchedule(), undefined);
 });
 
+test('a draft says that times are missing once Jobber refuses to renew the sign-in', async () => {
+  answer = PLAIN;
+  save('jobber-tokens.json', { access: 'access', refresh: 'refresh', expiresAt: 0 });
+  const rest = globalThis.fetch;
+  let refreshes = 0;
+  globalThis.fetch = async (input, init) => {
+    if (String(input) !== 'https://api.getjobber.com/api/oauth/token') return rest(input, init);
+    refreshes++;
+    return new Response('', { status: 401 });
+  };
+  const { jobberEnded, jobberReady } = await import('./jobberApi');
+  assert.equal((await askDraft()).noSchedule, true);
+  assert.deepEqual([await jobberEnded(), await jobberReady()], [true, false]);
+  assert.equal((await askDraft()).noSchedule, true);
+  assert.equal(refreshes, 1); // the calendar isn't asked for again
+});
+
 test('a draft with a flaw is kept, with a warning', async () => {
   const WRONG_TIME = 'ИИ назвал время, которого нет среди свободных. Проверьте его.';
   const BOOKED = 'ИИ написал, что визит назначен. Проверьте это.';
