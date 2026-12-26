@@ -5,9 +5,9 @@ import type { AiModel } from './aiModels';
 import { isUsPhone, LIMITS, nameOf, type BookingForm } from './bookingForm';
 import { autoPrompt, BOOKING_PROMPT, systemPrompt } from './draftRules';
 import type { Lead } from './leads';
-import { customerWords, fillTimes, IN_DRAFT, slotList, timeFlaws, visitLabel } from './offer';
+import { customerWords, fillTimes, IN_DRAFT, slotList, timeFlaws, visitLabel, type BookedVisit } from './offer';
 import type { Rules } from './rules';
-import { nyMoment, type Slot } from './slots';
+import { nyMoment, type Busy, type Slot } from './slots';
 
 export interface Draft {
   reply: string;
@@ -28,11 +28,12 @@ const IMAGE = /\.(jpe?g|png|webp|gif)$/i;
 
 const isPhoto = (a: { name: string; url: string }) => IMAGE.test(a.name) || IMAGE.test(new URL(a.url).pathname);
 
-/** The visit scheduled from here, until it's over. */
-function bookedVisit({ status, booking }: Lead): Slot | undefined {
+/** The visit scheduled from here, until it's over. Only while Jobber has it at the same time: the owner may move or cancel it there. */
+function bookedVisit({ status, booking }: Lead, busy: Busy[]): BookedVisit | undefined {
   if (status !== 'booked' || !booking?.visitId || !booking.start || !booking.end) return undefined;
-  const visit = { start: Date.parse(booking.start), end: Date.parse(booking.end) };
-  return visit.end > Date.now() ? visit : undefined;
+  const visit = { start: Date.parse(booking.start), end: Date.parse(booking.end), told: booking.message === 'sent' };
+  const isThere = busy.some((b) => b.visitId === booking.visitId && b.start === visit.start && b.end === visit.end);
+  return isThere && visit.end > Date.now() ? visit : undefined;
 }
 
 /** What the AI sees. The phone and address stay here: a reply doesn't need them. */
@@ -66,17 +67,17 @@ const nowInNewYork = () =>
   `It is ${new Date().toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'full', timeStyle: 'short' })} in New York.`;
 const idsOf = (offers: unknown): string[] => (Array.isArray(offers) ? offers.map(String) : []);
 
-/** `slots` are the free visit times, null when the calendar isn't known. */
-export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish: string, current: string, slots: Slot[] | null): Promise<Draft> {
-  const visit = bookedVisit(lead);
+/** `slots` are the free visit times, null when the calendar isn't known. `busy` is what the calendar has. */
+export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish: string, current: string, slots: Slot[] | null, busy: Busy[] = []): Promise<Draft> {
+  const visit = bookedVisit(lead, busy);
   const task = [
-    (slots || visit) && nowInNewYork(),
+    slots && nowInNewYork(),
     current && `<current_draft>\n${current}\n</current_draft>`,
     wish && `<owner_wish>\n${wish}\n</owner_wish>`,
     current ? 'Rewrite the current draft.' : 'Write the next reply to this customer.',
   ].filter(Boolean).join('\n\n');
   const { reply, russian, offers } = await askJson<Partial<Draft & { offers: string[] }>>(model, {
-    system: systemPrompt(rules, slots !== null, visit !== undefined), schema: SCHEMA, ...ask(lead, task, slots, visit),
+    system: systemPrompt(rules, slots !== null, visit), schema: SCHEMA, ...ask(lead, task, slots, visit),
   });
   if (typeof reply !== 'string' || !reply.trim() || typeof russian !== 'string') throw new AiError('ИИ не смог написать черновик. Попробуйте ещё раз');
   const ids = idsOf(offers);

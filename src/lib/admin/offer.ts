@@ -27,6 +27,8 @@ const shortDay = ny({ month: 'long', day: 'numeric' });
 
 const idOf = ({ start }: Slot) => `${nyDate(start)}T${time24.format(start)}`;
 const label = (at: number) => `${LANGUAGES.en.day.format(at)}, ${LANGUAGES.en.time.format(at)}`;
+/** `told`: whether the customer got the confirmation. */
+export interface BookedVisit extends Slot { told: boolean }
 /** A booked visit, for the AI. */
 export const visitLabel = ({ start, end }: Slot) =>
   ({ day: LANGUAGES.en.day.format(start), start: LANGUAGES.en.time.format(start), end: LANGUAGES.en.time.format(end) });
@@ -106,17 +108,16 @@ function daysIn(text: string, byCustomer = false): string[] {
 }
 
 /** Clock times as minutes from midnight: both halves of the day when AM or PM isn't said. */
-function clocksIn(text: string): number[][] {
-  return [...text.matchAll(CLOCK)].map(({ groups }) => {
-    const g = groups!;
-    if (g.word) return [/^midnight/i.test(g.word) ? 0 : 720];
-    const hour = Number(g.hour ?? g.hour2 ?? g.hour3);
-    const minute = Number(g.minute ?? g.minute2 ?? 0);
-    const morning = (hour % 12) * 60 + minute;
-    if (g.half) return [morning + (/p/i.test(g.half) ? 720 : 0)];
-    return hour > 12 ? [hour * 60 + minute] : [morning, morning + 720];
-  });
+function minutesOf({ groups }: RegExpMatchArray): number[] {
+  const g = groups!;
+  if (g.word) return [/^midnight/i.test(g.word) ? 0 : 720];
+  const hour = Number(g.hour ?? g.hour2 ?? g.hour3);
+  const minute = Number(g.minute ?? g.minute2 ?? 0);
+  const morning = (hour % 12) * 60 + minute;
+  if (g.half) return [morning + (/p/i.test(g.half) ? 720 : 0)];
+  return hour > 12 ? [hour * 60 + minute] : [morning, morning + 720];
 }
+const clocksIn = (text: string) => [...text.matchAll(CLOCK)].map(minutesOf);
 
 /** Everything the customer said, a message a line. "Tomorrow" becomes the date it meant that day. */
 export function customerWords(lead: Lead): string {
@@ -175,19 +176,28 @@ function asksWhenNeeded(sentence: string): boolean {
   return sentence.search(CLOCK) < 0 && !OUR_VISIT.test(sentence) && (sentence.endsWith('?') ? NEEDED.test(before) : THEIR_DEADLINE.test(before));
 }
 
-/** Whether a text names a day or clock time that isn't this visit's. Start and end are New York times, 2026-12-29T10:00. */
-export function namesOtherTime(text: string, start: string, end: string): boolean {
-  const words = tidy(text).replace(THEY_WROTE, '');
+const GREETING = /^\s*(?:hi|hello|hey|dear|good (?:morning|afternoon|evening)),? (\S+?)(?=\s*(?:[,.!:]|\n|$)| -)/i;
+
+/**
+ * The first day or clock time in a text that isn't this visit's, as written. Empty when there is none.
+ * Start and end are New York times, 2026-12-29T10:00. In the greeting the customer's first name isn't a day: Sun, Wed.
+ */
+export function namesOtherTime(text: string, start: string, end: string, firstName = ''): string {
+  const words = tidy(text)
+    .replace(GREETING, (greeting, name: string) => (name.toLowerCase() === tidy(firstName).toLowerCase() ? '' : greeting))
+    .replace(THEY_WROTE, '');
   const [from, to] = [start, end].map((at) => Number(at.slice(11, 13)) * 60 + Number(at.slice(14)));
-  const clocks = clocksIn(words).filter((c) => c.some((m) => m < 24 * 60)); // "at 45 Example St" isn't one
+  const clocks = [...words.matchAll(CLOCK)].map((m) => ({ said: m[0], at: minutesOf(m) }))
+    .filter((c) => c.at.some((m) => m < 24 * 60)); // "at 45 Example St" isn't one
   // The end counts only next to the start.
-  const known = clocks.some((c) => c.includes(from)) ? [from, to] : [from];
-  if (clocks.some((c) => !c.some((m) => known.includes(m)))) return true;
-  return [...words.matchAll(DAY)].some(({ groups }) => {
+  const known = clocks.some((c) => c.at.includes(from)) ? [from, to] : [from];
+  const other = clocks.find((c) => !c.at.some((m) => known.includes(m)));
+  if (other) return other.said;
+  return [...words.matchAll(DAY)].find(({ groups }) => {
     const g = groups!;
     if (g.loose || (g.short && /^[a-z]/.test(g.short))) return false;
     return g.relative ? addDays(nyDate(Date.now()), relativeDays(g.relative)) !== start.slice(0, 10) : !isDay(start.slice(0, 10), partsOf(g));
-  });
+  })?.[0] ?? '';
 }
 
 export interface Written {
@@ -198,8 +208,8 @@ export interface Written {
   auto?: { clear: boolean; finished: boolean };
 }
 
-/** What is wrong with what a reply says about time, before {times} is filled in. For the owner, the main thing first. `visit` is already booked: a draft may name it. */
-export function timeFlaws({ reply, russian, offers, auto }: Written, slots: Slot[] | null, customerText: string, visit?: Slot): string[] {
+/** What is wrong with what a reply says about time, before {times} is filled in. For the owner, the main thing first. `visit` is already booked: a draft may name it, and call it confirmed once the customer was told. */
+export function timeFlaws({ reply, russian, offers, auto }: Written, slots: Slot[] | null, customerText: string, visit?: BookedVisit): string[] {
   const text = tidy(reply);
   const sentences = text.split(/(?<=[.!?;])\s+|\n+/).map((s) => s.trim());
   const offered = offers.length > 0;
@@ -232,7 +242,7 @@ export function timeFlaws({ reply, russian, offers, auto }: Written, slots: Slot
   }
   if (auto && (named || (offered && auto.finished)) && !CONFIRMING.test(text)) wrong = true;
 
-  const isBooked = (s: string) => visit !== undefined && !s.includes(TIMES) && !namesOtherTime(s, nyLocal(visit.start), nyLocal(visit.end));
+  const isBooked = (s: string) => visit?.told === true && !s.includes(TIMES) && !namesOtherTime(s, nyLocal(visit.start), nyLocal(visit.end));
   return [
     wrong && WRONG_TIME,
     auto && offered && !auto.clear && UNCLEAR_JOB,

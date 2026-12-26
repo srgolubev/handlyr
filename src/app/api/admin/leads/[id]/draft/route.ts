@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { canAsk, readChoice } from '@/lib/admin/ai';
 import { AiError } from '@/lib/admin/aiError';
-import { freeTimes } from '@/lib/admin/calendar';
+import { readTimes } from '@/lib/admin/calendar';
 import { draftReply } from '@/lib/admin/draft';
 import { jobberEnded, jobberReady } from '@/lib/admin/jobberApi';
 import { readLeads } from '@/lib/admin/leadStore';
@@ -25,12 +25,12 @@ export const POST = (req: Request, { params }: Ctx) => adminRoute(req, async (en
   const rules = (await readSettings())[profile].current;
   if (!isReady(rules)) return bad(`Заполните настройки ответов для ${profileName(profile)}`);
   const body = await req.json().catch(() => null);
-  const slots = await freeTimes(lead);
+  const times = await readTimes(lead);
   // Without Jobber there is nothing to warn about. A sign-in that ended is another matter.
   const expected = await Promise.all([jobberReady(), jobberEnded()]).then((is) => is.includes(true), () => true);
   try {
-    const draft = await draftReply(lead, rules, replies, text(body?.wish, 1000), text(body?.current, 16_000), slots);
-    return NextResponse.json({ ...draft, ...(expected && !slots && { noSchedule: true }) });
+    const draft = await draftReply(lead, rules, replies, text(body?.wish, 1000), text(body?.current, 16_000), times?.slots ?? null, times?.busy);
+    return NextResponse.json({ ...draft, ...(expected && !times && { noSchedule: true }) });
   } catch (e) {
     if (e instanceof AiError) return bad(e.message, 502);
     throw e;

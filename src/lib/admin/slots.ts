@@ -2,7 +2,7 @@
 import type { Hours, Schedule } from './schedule';
 
 /** Something in the calendar. Times in ms. */
-export interface Busy { start: number; end: number; allDay?: boolean; place?: string }
+export interface Busy { start: number; end: number; allDay?: boolean; place?: string; visitId?: string }
 /** Minutes of driving, without parking: 'from' the visit to the customer, or 'to' the visit. */
 export type Drive = (visit: Busy, way: 'from' | 'to') => number;
 export interface Slot { start: number; end: number }

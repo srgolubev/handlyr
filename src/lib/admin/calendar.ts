@@ -19,6 +19,8 @@ const REMINDERS = ['InvoiceReminder', 'QuoteReminder'];
 
 interface Item {
   __typename: string;
+  /** Of a visit only. */
+  id?: string;
   startAt: string | null;
   endAt: string | null;
   allDay: boolean;
@@ -39,7 +41,7 @@ const query = (from: number, to: number) => `query ReadCalendar($after: String) 
   }) {
     nodes {
       __typename startAt endAt allDay
-      ... on Visit { visitProperty: property { ...Place } }
+      ... on Visit { id visitProperty: property { ...Place } }
       ... on Assessment { property { ...Place } }
       ... on Task { property { ...Place } }
       ... on Event { property { ...Place } }
@@ -67,7 +69,10 @@ function busyFrom(item: Item): Busy | null {
   // A taken time must not look free: without an end, an all-day item still covers its day.
   const end = Number.isNaN(stop) ? start + (item.allDay ? 0 : NO_END) : Math.max(start, stop);
   const place = addressOf((item.visitProperty ?? item.property)?.address);
-  return item.allDay ? { start, end, place, allDay: true } : { start, end, place };
+  return {
+    start, end, place, ...(item.allDay && { allDay: true }),
+    ...(item.id && !Number.isNaN(stop) && { visitId: item.id }), // a made-up end says nothing about the visit
+  };
 }
 
 /** Everything in the calendar between two moments. Throws rather than return a part of it. */
@@ -106,8 +111,8 @@ export function placeOf(lead: Lead): { place: string; zip: string } {
   return { place: city || zip ? lead.address : '', zip };
 }
 
-/** Start times that are free for this customer. Null when the calendar isn't known. Never throws. */
-export async function freeTimes(lead: Lead): Promise<Slot[] | null> {
+/** Start times that are free for this customer, and what takes up the rest. Null when the calendar isn't known. Never throws. */
+export async function readTimes(lead: Lead): Promise<{ slots: Slot[]; busy: Busy[] } | null> {
   try {
     if (!(await jobberReady())) return null;
     const schedule = await readSchedule();
@@ -117,7 +122,7 @@ export async function freeTimes(lead: Lead): Promise<Slot[] | null> {
     const { place, zip } = placeOf(lead);
     // Drives are looked up by these very objects, so freeSlots gets the same ones.
     const drive = await drivesFor(busy, place, schedule.unknownTravel, now);
-    return freeSlots(busy, schedule, zip, now, drive);
+    return { slots: freeSlots(busy, schedule, zip, now, drive), busy };
   } catch (e) {
     // The class and status only: a message may quote names or addresses.
     const what = e instanceof JobberError ? ['JobberError', e.status] : [(e as Error)?.constructor?.name];
@@ -125,3 +130,5 @@ export async function freeTimes(lead: Lead): Promise<Slot[] | null> {
     return null;
   }
 }
+
+export const freeTimes = async (lead: Lead): Promise<Slot[] | null> => (await readTimes(lead))?.slots ?? null;

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
+import { confirmation } from './bookingForm';
 import type { Lead, Message } from './leads';
 import { customerWords, fillTimes, namesOtherTime, slotList, takenFlaw, timeFlaws, type Written } from './offer';
 import type { Slot } from './slots';
@@ -95,8 +96,8 @@ test('a deadline in an automatic reply must be the customer\'s own', () => {
 });
 
 test('a booked visit may be named and called confirmed in a draft', () => {
-  const draft = (reply: string, visit = slot(TEN), slots: Slot[] | null = FREE) =>
-    timeFlaws({ reply, russian: reply.includes('{times}') ? '{times}' : '', offers: reply.includes('{times}') ? [ONE] : [] }, slots, '', visit);
+  const draft = (reply: string, visit = slot(TEN), slots: Slot[] | null = FREE, told = true) =>
+    timeFlaws({ reply, russian: reply.includes('{times}') ? '{times}' : '', offers: reply.includes('{times}') ? [ONE] : [] }, slots, '', { ...visit, told });
   for (const text of ['You\'re confirmed for Tuesday, December 29 at 10 AM.', 'See you Tuesday!', 'See you then!', 'Your visit is confirmed, 10 AM to 12 PM.', 'I\'ll be there Tuesday at 10.']) {
     for (const slots of [FREE, null]) assert.deepEqual(draft(text, undefined, slots), [], text);
   }
@@ -105,21 +106,37 @@ test('a booked visit may be named and called confirmed in a draft', () => {
   assert.deepEqual(draft('You\'re confirmed for Tuesday at 1 PM.'), [TIME, BOOKED]);
   assert.deepEqual(draft('You\'re booked for {times}.'), [BOOKED]);
   assert.deepEqual(draft('I can come Wednesday.'), [TIME]);
+  // The customer hasn't been told: its time is fine, calling it settled isn't.
+  const untold = (reply: string) => draft(reply, undefined, undefined, false);
+  assert.deepEqual(untold('I have you down for Tuesday, December 29, 10 AM to 12 PM. Does that work?'), []);
+  assert.deepEqual(untold('You\'re confirmed for Tuesday, December 29 at 10 AM.'), [BOOKED]);
+  assert.deepEqual(untold('See you then!'), [BOOKED]);
 });
 
 test('a message to the customer may name only the time of its visit', () => {
-  const other = (text: string, start = TEN, end = '2026-12-29T12:00') => namesOtherTime(text, start, end);
+  const other = (text: string, start = TEN, end = '2026-12-29T12:00', name = 'Alex') => namesOtherTime(text, start, end, name);
   for (const text of [
     'You\'re confirmed for Tuesday, December 29 at 10 AM. See you then!', 'See you Tues at 10!', 'See you on 12/29, 10:00.', 'See you the 29th at 10 o’clock.', 'All set, thank you!', '',
     'Tuesday, 10 AM to 12 PM.', 'It\'s at 5 Example St, on the 2nd floor. I charge $85.', 'Have a great weekend!', 'Thanks for reaching out today! See you Tuesday.', 'It takes about 30 minutes.',
-  ]) assert.equal(other(text), false, text);
-  for (const text of [
-    'See you Wednesday!', 'See you at 2 PM.', 'See you at 10 PM.', 'See you December 30.', 'See you January 29.', 'See you on 12/30.', 'See you tomorrow!', 'See you Tuesday at noon.', 'See you at 14:00.',
-  ]) assert.equal(other(text), true, text);
-  assert.equal(other('See you tomorrow at 9:30 AM!', '2026-12-27T09:30', '2026-12-27T11:30'), false);
+  ]) assert.equal(other(text), '', text);
+  for (const words of ['Wednesday', '2 PM', '10 PM', 'December 30', 'January 29', 'tomorrow', 'noon', '14:00']) assert.equal(other(`See you Tuesday, ${words}!`), words);
+  assert.equal(other('See you on 12/30.'), '12/30');
+  assert.equal(other('See you tomorrow at 9:30 AM!', '2026-12-27T09:30', '2026-12-27T11:30'), '');
   // Further away than offers go.
-  assert.equal(other('You\'re confirmed for Tuesday, March 30 at 10 AM.', '2027-03-30T10:00', '2027-03-30T12:00'), false);
-  assert.equal(other('You\'re confirmed for Tuesday, March 23 at 10 AM.', '2027-03-30T10:00', '2027-03-30T12:00'), true);
+  assert.equal(other('You\'re confirmed for Tuesday, March 30 at 10 AM.', '2027-03-30T10:00', '2027-03-30T12:00'), '');
+  assert.equal(other('You\'re confirmed for Tuesday, March 23 at 10 AM.', '2027-03-30T10:00', '2027-03-30T12:00'), 'March 23');
+});
+
+test('a customer called Sun or Wed is not a day', () => {
+  const other = (text: string, name: string) => namesOtherTime(text, TEN, '2026-12-29T12:00', name);
+  assert.equal(other(confirmation('Sun-Hee', TEN).en, 'Sun-Hee'), '');
+  for (const name of ['Sun', 'Mon', 'Wed', 'Thu', 'Sat']) {
+    assert.equal(other(confirmation(name, TEN).en, name), '');
+    assert.equal(other(`Hello, ${name}!\nSee you Tuesday.`, name), '');
+    assert.equal(other(`Hi ${name}, see you ${name} at 10 AM.`, name), name);
+    assert.equal(other(`Hi ${name}, see you then.`, 'Alex'), name);
+    assert.equal(other(`${name} at 10 AM it is.`, name), name);
+  }
 });
 
 test('a visit is never settled', () => {

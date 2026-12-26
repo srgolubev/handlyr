@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import { jar } from '../../../scripts/testCookies';
-import type { BookingForm } from './bookingForm';
+import { confirmation, type BookingForm } from './bookingForm';
 import { confirmationProblem, needsReply, type Booking, type Lead, type Message } from './leads';
 
 // The button that schedules a visit, with a fake Jobber that keeps what was created, and a fake Thumbtack.
@@ -42,7 +42,7 @@ const NOT_YET = 'Jobber ещё не показал запись. Подожди�
 const FAILED = 'Jobber вернул ошибку. Через пару минут нажмите «Продолжить», проверю, что уже создано.';
 const NEWS = 'Клиент написал новое сообщение. Прочитайте его и откройте форму ещё раз.';
 const NEWS_LATE = 'Визит записан, но клиент написал новое сообщение. Подтверждение не отправлено, ответьте в чате.';
-const OTHER_TIME = 'В сообщении клиенту другое время.';
+const otherTime = (words: string) => `В сообщении клиенту другое время: «${words}».`;
 const SEVERAL = 'В Jobber несколько подходящих записей. Проверьте там, прежде чем продолжать.';
 const LOST = 'Не знаю, дошло ли подтверждение. Проверьте чат Thumbtack.';
 const TEXT = "Hi Alex, you're confirmed for Tuesday, December 29 at 10 AM. See you then!";
@@ -776,12 +776,18 @@ test('pressing "Продолжить" looks at the chat again', async () => {
 
 test('a message that names another day or time is refused before anything is created', async () => {
   const moved = { ...form, start: '2026-12-29T14:00', end: '2026-12-29T16:00' };
-  assert.equal((await book('1', moved)).problem, OTHER_TIME);
+  assert.equal((await book('1', moved)).problem, otherTime('10 AM'));
   assert.deepEqual([calls, readLead().booking], [[], undefined]);
   await crashAfterVisit();
-  assert.equal((await again({ message: 'See you at 3 PM!' })).problem, OTHER_TIME);
+  assert.equal((await again({ message: 'See you at 3 PM!' })).problem, otherTime('3 PM'));
   assert.deepEqual([calls, texts, readLead().status], [[], [], 'open']);
   assert.equal((await again({ message: 'All set, thank you!' })).problem, undefined);
+});
+
+test('the untouched confirmation of a customer called Sun is sent', async () => {
+  const message = confirmation('Sun', form.start).en;
+  assert.equal((await book('1', { ...newClient, name: 'Sun Sample', message })).problem, undefined);
+  assert.deepEqual(texts, [message]);
 });
 
 test('a visit added by hand after a refusal is used, not doubled', async () => {
