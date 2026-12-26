@@ -1,7 +1,7 @@
 // Free visit times in replies. The AI picks ids from the list and writes {times}, the code writes the times.
 // What else a reply says about time is checked here. In doubt the lead goes to the owner.
 import type { Lead } from './leads';
-import { nyDate, type Slot } from './slots';
+import { nyDate, nyLocal, type Slot } from './slots';
 
 const WRONG_TIME = 'ИИ назвал время, которого нет среди свободных, ответ не отправлен.';
 const BOOKED = 'ИИ написал, что визит назначен, ответ не отправлен.';
@@ -27,6 +27,11 @@ const shortDay = ny({ month: 'long', day: 'numeric' });
 
 const idOf = ({ start }: Slot) => `${nyDate(start)}T${time24.format(start)}`;
 const label = (at: number) => `${LANGUAGES.en.day.format(at)}, ${LANGUAGES.en.time.format(at)}`;
+/** `told`: whether the customer got the confirmation. */
+export interface BookedVisit extends Slot { told: boolean }
+/** A booked visit, for the AI. */
+export const visitLabel = ({ start, end }: Slot) =>
+  ({ day: LANGUAGES.en.day.format(start), start: LANGUAGES.en.time.format(start), end: LANGUAGES.en.time.format(end) });
 export const slotList = (slots: Slot[]) => slots.map((s) => ({ id: idOf(s), label: label(s.start) }));
 
 /** Puts the offered times in place of {times}. Without any the text stays as it is. */
@@ -70,12 +75,25 @@ const addDays = (date: string, days: number) => new Date(Date.parse(date) + days
 const relativeDays = (word: string) => (/^day/i.test(word) ? 2 : /^tomorrow/i.test(word) ? 1 : 0);
 const tidy = (text: string) => text.replace(/[‘’]/g, "'").replace(/[‐-―]/g, '-').replace(/[^\S\n]+/g, ' ');
 
+type DayParts = { weekday?: number; month?: number; date?: number };
+function partsOf(g: Record<string, string | undefined>): DayParts {
+  const [weekday, month, date] = [g.weekday ?? g.short, g.month, g.date ?? g.d ?? g.nth];
+  return {
+    weekday: weekday ? WEEKDAYS.indexOf(weekday.slice(0, 3).toLowerCase()) : undefined,
+    month: month ? MONTHS.indexOf(month.slice(0, 3).toLowerCase()) : g.m ? Number(g.m) - 1 : undefined,
+    date: date ? Number(date) : undefined,
+  };
+}
+function isDay(key: string, { weekday, month, date }: DayParts): boolean {
+  const day = new Date(key);
+  return (weekday ?? day.getUTCDay()) === day.getUTCDay() && (month ?? day.getUTCMonth()) === day.getUTCMonth() && (date ?? day.getUTCDate()) === day.getUTCDate();
+}
+
 /** The nearest New York date with this weekday, month or day of the month. */
-function nearest(weekday: number | undefined, month: number | undefined, date: number | undefined): string | undefined {
+function nearest(parts: DayParts): string | undefined {
   for (let n = 0; n <= FARTHEST; n++) {
     const key = addDays(nyDate(Date.now()), n);
-    const day = new Date(key);
-    if ((weekday ?? day.getUTCDay()) === day.getUTCDay() && (month ?? day.getUTCMonth()) === day.getUTCMonth() && (date ?? day.getUTCDate()) === day.getUTCDate()) return key;
+    if (isDay(key, parts)) return key;
   }
 }
 
@@ -85,28 +103,21 @@ function daysIn(text: string, byCustomer = false): string[] {
     const g = m.groups!;
     if (g.short && !byCustomer && /^[a-z]/.test(g.short)) return []; // "direct sun"
     if (g.relative) return addDays(nyDate(Date.now()), relativeDays(g.relative));
-    const [weekday, month, date] = [g.weekday ?? g.short, g.month, g.date ?? g.d ?? g.nth];
-    const known = !g.loose && nearest(
-      weekday ? WEEKDAYS.indexOf(weekday.slice(0, 3).toLowerCase()) : undefined,
-      month ? MONTHS.indexOf(month.slice(0, 3).toLowerCase()) : g.m ? Number(g.m) - 1 : undefined,
-      date ? Number(date) : undefined,
-    );
-    return known || m[0].toLowerCase();
+    return (!g.loose && nearest(partsOf(g))) || m[0].toLowerCase();
   });
 }
 
 /** Clock times as minutes from midnight: both halves of the day when AM or PM isn't said. */
-function clocksIn(text: string): number[][] {
-  return [...text.matchAll(CLOCK)].map(({ groups }) => {
-    const g = groups!;
-    if (g.word) return [/^midnight/i.test(g.word) ? 0 : 720];
-    const hour = Number(g.hour ?? g.hour2 ?? g.hour3);
-    const minute = Number(g.minute ?? g.minute2 ?? 0);
-    const morning = (hour % 12) * 60 + minute;
-    if (g.half) return [morning + (/p/i.test(g.half) ? 720 : 0)];
-    return hour > 12 ? [hour * 60 + minute] : [morning, morning + 720];
-  });
+function minutesOf({ groups }: RegExpMatchArray): number[] {
+  const g = groups!;
+  if (g.word) return [/^midnight/i.test(g.word) ? 0 : 720];
+  const hour = Number(g.hour ?? g.hour2 ?? g.hour3);
+  const minute = Number(g.minute ?? g.minute2 ?? 0);
+  const morning = (hour % 12) * 60 + minute;
+  if (g.half) return [morning + (/p/i.test(g.half) ? 720 : 0)];
+  return hour > 12 ? [hour * 60 + minute] : [morning, morning + 720];
 }
+const clocksIn = (text: string) => [...text.matchAll(CLOCK)].map(minutesOf);
 
 /** Everything the customer said, a message a line. "Tomorrow" becomes the date it meant that day. */
 export function customerWords(lead: Lead): string {
@@ -165,6 +176,30 @@ function asksWhenNeeded(sentence: string): boolean {
   return sentence.search(CLOCK) < 0 && !OUR_VISIT.test(sentence) && (sentence.endsWith('?') ? NEEDED.test(before) : THEIR_DEADLINE.test(before));
 }
 
+const GREETING = /^\s*(?:hi|hello|hey|dear|good (?:morning|afternoon|evening)),? (\S+?)(?=\s*(?:[,.!:]|\n|$)| -)/i;
+
+/**
+ * The first day or clock time in a text that isn't this visit's, as written. Empty when there is none.
+ * Start and end are New York times, 2026-12-29T10:00. In the greeting the customer's first name isn't a day: Sun, Wed.
+ */
+export function namesOtherTime(text: string, start: string, end: string, firstName = ''): string {
+  const words = tidy(text)
+    .replace(GREETING, (greeting, name: string) => (name.toLowerCase() === tidy(firstName).toLowerCase() ? '' : greeting))
+    .replace(THEY_WROTE, '');
+  const [from, to] = [start, end].map((at) => Number(at.slice(11, 13)) * 60 + Number(at.slice(14)));
+  const clocks = [...words.matchAll(CLOCK)].map((m) => ({ said: m[0], at: minutesOf(m) }))
+    .filter((c) => c.at.some((m) => m < 24 * 60)); // "at 45 Example St" isn't one
+  // The end counts only next to the start.
+  const known = clocks.some((c) => c.at.includes(from)) ? [from, to] : [from];
+  const other = clocks.find((c) => !c.at.some((m) => known.includes(m)));
+  if (other) return other.said;
+  return [...words.matchAll(DAY)].find(({ groups }) => {
+    const g = groups!;
+    if (g.loose || (g.short && /^[a-z]/.test(g.short))) return false;
+    return g.relative ? addDays(nyDate(Date.now()), relativeDays(g.relative)) !== start.slice(0, 10) : !isDay(start.slice(0, 10), partsOf(g));
+  })?.[0] ?? '';
+}
+
 export interface Written {
   reply: string;
   russian: string;
@@ -173,8 +208,8 @@ export interface Written {
   auto?: { clear: boolean; finished: boolean };
 }
 
-/** What is wrong with what a reply says about time, before {times} is filled in. For the owner, the main thing first. */
-export function timeFlaws({ reply, russian, offers, auto }: Written, slots: Slot[] | null, customerText: string): string[] {
+/** What is wrong with what a reply says about time, before {times} is filled in. For the owner, the main thing first. `visit` is already booked: a draft may name it, and call it confirmed once the customer was told. */
+export function timeFlaws({ reply, russian, offers, auto }: Written, slots: Slot[] | null, customerText: string, visit?: BookedVisit): string[] {
   const text = tidy(reply);
   const sentences = text.split(/(?<=[.!?;])\s+|\n+/).map((s) => s.trim());
   const offered = offers.length > 0;
@@ -185,12 +220,16 @@ export function timeFlaws({ reply, russian, offers, auto }: Written, slots: Slot
   let named = false;
   if (auto || slots) {
     const customer = tidy(customerText);
-    const saidDays = daysIn(customer, true);
-    const saidClocks = clocksIn(customer).flat();
+    const booked = visit ? [label(visit.start), label(visit.end)].join('\n') : '';
+    const saidDays = [...daysIn(customer, true), ...daysIn(booked), ...(visit ? [nyDate(visit.start)] : [])];
+    const saidClocks = clocksIn(`${customer}\n${booked}`).flat();
     const today = nyDate(Date.now());
     for (const sentence of sentences) {
       if (OPEN.test(sentence)) wrong = true;
-      if (asksWhenNeeded(sentence)) continue;
+      if (asksWhenNeeded(sentence)) {
+        if (auto && !sentence.endsWith('?') && daysIn(sentence).some((d) => !saidDays.includes(d))) wrong = true;
+        continue;
+      }
       const answering = ANSWERING.test(sentence) && !VISIT.test(sentence);
       const days = daysIn(sentence.replace(THEY_WROTE, '')).filter((d) => !(answering && d === today));
       const clocks = clocksIn(sentence);
@@ -203,9 +242,10 @@ export function timeFlaws({ reply, russian, offers, auto }: Written, slots: Slot
   }
   if (auto && (named || (offered && auto.finished)) && !CONFIRMING.test(text)) wrong = true;
 
+  const isBooked = (s: string) => visit?.told === true && !s.includes(TIMES) && !namesOtherTime(s, nyLocal(visit.start), nyLocal(visit.end));
   return [
     wrong && WRONG_TIME,
     auto && offered && !auto.clear && UNCLEAR_JOB,
-    sentences.some(claimsBooked) && BOOKED,
+    sentences.some((s) => claimsBooked(s) && !isBooked(s)) && BOOKED,
   ].filter((f) => typeof f === 'string');
 }

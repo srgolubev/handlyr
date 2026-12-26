@@ -57,7 +57,7 @@ export default function PrivacyPage() {
 
           <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">4. AI-Assisted Replies</h2>
           <p>
-            We may use AI tools to help write or send replies to your messages. To do this, the text of your conversation and the job details may be processed by the provider of the AI tool. If you would rather deal with a person only, tell us in the conversation.
+            We may use AI tools to help write or send replies to your messages. To do this, the text of your conversation and the job details may be processed by the provider of the AI tool. When we schedule a visit, an AI tool may also use your name, phone number and service address to fill in the booking. If you would rather deal with a person only, tell us in the conversation.
           </p>
 
           <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">5. Who Processes Your Information</h2>
@@ -67,7 +67,7 @@ export default function PrivacyPage() {
           <ul className="list-disc pl-6 space-y-2">
             <li>Jobber: request forms, scheduling, estimates and invoices</li>
             <li>Thumbtack, Yelp and Google: messages and reviews on those platforms</li>
-            <li>AI and messaging software: help with replies</li>
+            <li>AI and messaging software: help with replies and with filling in bookings, including your contact details and service address</li>
             <li>Google Maps Platform: driving time to your address or ZIP code</li>
             <li>Google Analytics and Google Ads: website statistics and advertising measurement</li>
             <li>Hosting, email and payment providers</li>

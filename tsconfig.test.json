@@ -3,7 +3,8 @@
   "compilerOptions": {
     "paths": {
       "@/*": ["./src/*"],
-      "server-only": ["./scripts/empty.ts"]
+      "server-only": ["./scripts/empty.ts"],
+      "next/headers": ["./scripts/testCookies.ts"]
     }
   }
 }

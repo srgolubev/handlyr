@@ -2,12 +2,13 @@ import 'server-only';
 import { askJson } from './ai';
 import { AiError, type Part } from './aiError';
 import type { AiModel } from './aiModels';
-import { autoPrompt, systemPrompt } from './draftRules';
+import { isUsPhone, LIMITS, nameOf, type BookingForm } from './bookingForm';
+import { autoPrompt, BOOKING_PROMPT, systemPrompt } from './draftRules';
 import { isPhoto, type Lead } from './leads';
-import { customerWords, fillTimes, IN_DRAFT, slotList, timeFlaws } from './offer';
+import { customerWords, fillTimes, IN_DRAFT, slotList, timeFlaws, visitLabel, type BookedVisit } from './offer';
 import { photosForAi } from './photos';
 import type { Rules } from './rules';
-import type { Slot } from './slots';
+import { nyMoment, type Busy, type Slot } from './slots';
 
 export interface Draft {
   reply: string;
@@ -25,8 +26,16 @@ const SCHEMA = {
 };
 const MAX_PHOTOS = 4;
 
+/** The visit scheduled from here, until it's over. Only while Jobber has it at the same time: the owner may move or cancel it there. */
+function bookedVisit({ status, booking }: Lead, busy: Busy[]): BookedVisit | undefined {
+  if (status !== 'booked' || !booking?.visitId || !booking.start || !booking.end) return undefined;
+  const visit = { start: Date.parse(booking.start), end: Date.parse(booking.end), told: booking.message === 'sent' };
+  const isThere = busy.some((b) => b.visitId === booking.visitId && b.start === visit.start && b.end === visit.end);
+  return isThere && visit.end > Date.now() ? visit : undefined;
+}
+
 /** What the AI sees. The phone and address stay here: a reply doesn't need them. */
-function describe(lead: Lead, photosAttached: number, slots: Slot[] | null): string {
+function describe(lead: Lead, photosAttached: number, slots: Slot[] | null, visit?: Slot): string {
   const all = [...lead.attachments, ...lead.messages.flatMap((m) => m.attachments)];
   return `<lead>\n${JSON.stringify({
     customer_first_name: lead.name === 'Без имени' ? '' : lead.name.split(/\s+/)[0],
@@ -35,6 +44,7 @@ function describe(lead: Lead, photosAttached: number, slots: Slot[] | null): str
     questionnaire: lead.details,
     preferred_times: lead.times,
     free_times: slots ? slotList(slots) : undefined,
+    booked_visit: visit && visitLabel(visit),
     files_sent: all.length,
     photos_attached: photosAttached,
     conversation: lead.messages.map((m) => ({ from: m.from, sent_at: m.sentAt, text: m.text, files: m.attachments.length })),
@@ -42,11 +52,11 @@ function describe(lead: Lead, photosAttached: number, slots: Slot[] | null): str
 }
 
 /** The lead with its photos, and the same without them: the AI may refuse one. */
-async function ask(lead: Lead, task: string, slots: Slot[] | null): Promise<{ content: Part[]; lighter?: Part[] }> {
+async function ask(lead: Lead, task: string, slots: Slot[] | null, visit?: Slot): Promise<{ content: Part[]; lighter?: Part[] }> {
   const photos = await photosForAi([...lead.attachments, ...lead.messages.flatMap((m) => m.attachments)].filter(isPhoto).slice(-MAX_PHOTOS));
   const content = (images: typeof photos): Part[] => [
     ...images.map((p) => ({ type: 'image' as const, jpeg: p })),
-    { type: 'text', text: `${describe(lead, images.length, slots)}\n\n${task}` },
+    { type: 'text', text: `${describe(lead, images.length, slots, visit)}\n\n${task}` },
   ];
   return { content: content(photos), lighter: photos.length ? content([]) : undefined };
 }
@@ -55,8 +65,9 @@ const nowInNewYork = () =>
   `It is ${new Date().toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'full', timeStyle: 'short' })} in New York.`;
 const idsOf = (offers: unknown): string[] => (Array.isArray(offers) ? offers.map(String) : []);
 
-/** `slots` are the free visit times, null when the calendar isn't known. */
-export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish: string, current: string, slots: Slot[] | null): Promise<Draft> {
+/** `slots` are the free visit times, null when the calendar isn't known. `busy` is what the calendar has. */
+export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish: string, current: string, slots: Slot[] | null, busy: Busy[] = []): Promise<Draft> {
+  const visit = bookedVisit(lead, busy);
   const task = [
     slots && nowInNewYork(),
     current && `<current_draft>\n${current}\n</current_draft>`,
@@ -64,11 +75,11 @@ export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish:
     current ? 'Rewrite the current draft.' : 'Write the next reply to this customer.',
   ].filter(Boolean).join('\n\n');
   const { reply, russian, offers } = await askJson<Partial<Draft & { offers: string[] }>>(model, {
-    system: systemPrompt(rules, slots !== null), schema: SCHEMA, ...(await ask(lead, task, slots)),
+    system: systemPrompt(rules, slots !== null, visit), schema: SCHEMA, ...(await ask(lead, task, slots, visit)),
   });
   if (typeof reply !== 'string' || !reply.trim() || typeof russian !== 'string') throw new AiError('ИИ не смог написать черновик. Попробуйте ещё раз');
   const ids = idsOf(offers);
-  const warning = timeFlaws({ reply, russian, offers: ids }, slots, customerWords(lead)).map((f) => IN_DRAFT[f]).join(' ');
+  const warning = timeFlaws({ reply, russian, offers: ids }, slots, customerWords(lead), visit).map((f) => IN_DRAFT[f]).join(' ');
   const written = (text: string, language: 'en' | 'ru') => fillTimes(text.trim(), ids, slots ?? [], language);
   return { reply: written(reply, 'en'), russian: written(russian, 'ru'), ...(warning && { warning }) };
 }
@@ -137,4 +148,48 @@ export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: key
   ].filter(Boolean);
   if (wrong) return silent(wrong);
   return { reply: fillTimes(reply, offers, slots ?? [], 'en'), russian: fillTimes(russian, offers, slots ?? [], 'ru'), offers, finished, reason };
+}
+
+const EXTRACTED = ['name', 'phone', 'street', 'apt', 'city', 'state', 'zip', 'start', 'title', 'notes'] as const;
+export type Extracted = Pick<BookingForm, (typeof EXTRACTED)[number]>;
+
+const BOOKING = {
+  type: 'object',
+  properties: Object.fromEntries(EXTRACTED.map((key) => [key, { type: 'string' }])),
+  required: [...EXTRACTED],
+  additionalProperties: false,
+};
+
+const inNewYork = (iso: string) =>
+  new Date(iso).toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'full', timeStyle: 'short' });
+
+/** What was agreed in the chat, for the booking form. Unlike a reply, this needs the phone and address. */
+export async function extractBooking(lead: Lead, model: AiModel): Promise<Extracted> {
+  const known = JSON.stringify({
+    customer_name: nameOf(lead),
+    phone_from_thumbtack: lead.phone,
+    address: lead.address,
+    service: lead.category,
+    request: lead.description,
+    request_sent_at: inNewYork(lead.createdAt),
+    questionnaire: lead.details,
+    requested_times: lead.times.map((t) => ({ start: inNewYork(t.start), end: t.end && inNewYork(t.end) })),
+    conversation: lead.messages.map((m) => ({ from: m.from, sent_at: inNewYork(m.sentAt), text: m.text })),
+  }, null, 1);
+  const got = await askJson<Record<string, unknown>>(model, {
+    system: BOOKING_PROMPT, schema: BOOKING, content: [{ type: 'text', text: `<lead>\n${known}\n</lead>\n\n${nowInNewYork()} Fill in the form.` }],
+  });
+  const said = Object.fromEntries(EXTRACTED.map((key) => {
+    const value = got?.[key];
+    return [key, typeof value === 'string' ? value.trim().slice(0, LIMITS[key]) : ''];
+  })) as Extracted;
+  // Both sides must have agreed, so a customer writing alone hasn't settled anything.
+  const answered = lead.messages.some((m) => m.from === 'business');
+  return {
+    ...said,
+    phone: isUsPhone(said.phone) ? said.phone : '',
+    state: /^[a-z]{2}$/i.test(said.state) ? said.state.toUpperCase() : '',
+    zip: /^\d{5}(-\d{4})?$/.test(said.zip) ? said.zip : '',
+    start: answered && (nyMoment(said.start) ?? 0) > Date.now() ? said.start : '',
+  };
 }

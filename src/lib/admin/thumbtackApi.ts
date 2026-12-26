@@ -62,9 +62,12 @@ export const webhookUrl = (env: TtEnv) => `${SITE}${CONFIG[env].path}/webhook`;
 const redirectUri = (env: TtEnv) => `${SITE}${CONFIG[env].path}/callback`;
 const adminUrl = (env: TtEnv, result: string) => `/admin/leads?${env === 'staging' ? 'env=staging&' : ''}api=${result}`;
 
-/** The message is for the owner, in Russian. `status` is Thumbtack's answer, 0 when there was none. */
+/**
+ * The message is for the owner, in Russian. `status` is Thumbtack's answer, 0 when there was none.
+ * `unknown` means a message to the customer may have been delivered.
+ */
 export class ThumbtackError extends Error {
-  constructor(message: string, readonly status = 0) {
+  constructor(message: string, readonly status = 0, readonly unknown = false) {
     super(message);
   }
 }
@@ -241,7 +244,7 @@ export async function sendMessage(env: TtEnv, leadId: string, text: string): Pro
     return parseMessage(await api(env, 'POST', `/negotiations/${seg(leadId)}/messages`, { text }), now());
   } catch (e) {
     if (e instanceof ThumbtackError && (e.status === 0 || e.status >= 500)) {
-      throw new ThumbtackError('Неизвестно, дошло ли сообщение. Проверьте переписку, прежде чем отправлять ещё раз', e.status);
+      throw new ThumbtackError('Неизвестно, дошло ли сообщение. Проверьте переписку, прежде чем отправлять ещё раз', e.status, true);
     }
     throw e;
   }

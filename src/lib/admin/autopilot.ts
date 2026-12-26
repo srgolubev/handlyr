@@ -3,6 +3,7 @@ import { unattendedModel } from './ai';
 import { AiError } from './aiError';
 import { freeTimes } from './calendar';
 import { hasClaude } from './claude';
+import { reread } from './conversation';
 import { decide } from './draft';
 import { editLead, readLeads } from './leadStore';
 import { isAutoSent, mergeMessages, stopAuto, type Auto, type Lead, type LeadEvent, type TtEnv } from './leads';
@@ -10,7 +11,7 @@ import { takenFlaw } from './offer';
 import { isReady, profileOf, rulesFor, type Rules } from './rules';
 import { readSchedule } from './scheduleStore';
 import { readSettings } from './settingsStore';
-import { fetchMessages, sendMessage, ThumbtackError } from './thumbtackApi';
+import { sendMessage, ThumbtackError } from './thumbtackApi';
 
 // Automatic replies. What to do next is kept with each lead, so a restart loses nothing.
 // Whenever something is unclear, the customer gets no message and the lead goes to the owner.
@@ -60,7 +61,7 @@ export async function planReply(env: TtEnv, event: LeadEvent): Promise<boolean> 
   if (!since) return false;
   await editLead(ENV, event.lead.id, (l) => {
     // Once per lead: Thumbtack may repeat events. Never for leads from before the switch.
-    if (l.auto || l.status !== 'open' || l.createdAt < since || Date.now() - Date.parse(l.createdAt) > LATEST_REPLY) return l;
+    if (l.auto || l.booking || l.status !== 'open' || l.createdAt < since || Date.now() - Date.parse(l.createdAt) > LATEST_REPLY) return l;
     return { ...l, auto: { replies: 0, followUps: 0, seen: [], sent: [], replyAt: iso(Date.now()), log: [] } };
   });
   return true;
@@ -85,6 +86,7 @@ async function permission(lead: Lead): Promise<Rules | string> {
 /** Why nothing may be sent into this chat any more, or an empty string. */
 function obstacle(lead: Lead): string {
   if (lead.status !== 'open') return 'Заявка уже не в работе.';
+  if (lead.booking) return 'Заявка записывается в Jobber.';
   if (lead.slotBooked) return 'Клиент сам записался на время. Подтвердите его.';
   if (lead.answeredAt) return 'Вы уже ответили.';
   if (lead.messages.some((m) => m.from === 'business' && !isAutoSent(lead, m))) return 'В чате уже ответили вы или другой сервис.';
@@ -96,15 +98,6 @@ const mayOffer = () => readSchedule().then((s) => s.autoOffers, () => false);
 
 const fromCustomer = (l: Lead) => l.messages.filter((m) => m.from === 'customer').map((m) => m.id);
 
-/** The lead with the conversation as it is in Thumbtack now. */
-async function reread(id: string): Promise<Lead | null> {
-  const messages = await fetchMessages(ENV, id);
-  return editLead(ENV, id, (l) => {
-    const merged = mergeMessages(l.messages, messages);
-    return merged === l.messages ? l : { ...l, messages: merged };
-  });
-}
-
 async function sentToday(): Promise<number> {
   const dayAgo = iso(Date.now() - 24 * HOUR);
   return (await readLeads(ENV)).leads.flatMap((l) => l.auto?.log ?? []).filter((e) => e.kind !== 'stopped' && e.at > dayAgo).length;
@@ -114,7 +107,7 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
   if (Date.now() - Date.parse(due) > (kind === 'reply' ? LATEST_REPLY : LATEST_FOLLOW_UP)) {
     return void (await stop(id, 'Сайт не работал, когда надо было ответить. Ответьте сами.'));
   }
-  const lead = await reread(id);
+  const lead = await reread(ENV, id);
   if (!lead?.auto || lead.auto.stopped) return;
   const blocked = obstacle(lead);
   if (blocked) return void (await stop(id, blocked, Boolean(lead.slotBooked)));
@@ -136,7 +129,7 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
   if (!reply) return void (await stop(id, reason));
 
   // The AI took a while. Look again before anything goes out.
-  const latest = await reread(id);
+  const latest = await reread(ENV, id);
   if (!latest?.auto || latest.auto.stopped) return;
   const changed = obstacle(latest);
   if (changed) return void (await stop(id, changed, Boolean(latest.slotBooked)));

@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
-import { LEAD_STATUSES, stopAuto, type TtEnv } from '@/lib/admin/leads';
+import { LEAD_STATUSES, stopAuto } from '@/lib/admin/leads';
 import { PROFILES } from '@/lib/admin/rules';
 import { deleteLead, editLead, readLeads, updateLead } from '@/lib/admin/leadStore';
-import { adminRoute, bad, isAuthorized, sendStatus, ThumbtackError } from '@/lib/admin/thumbtackApi';
+import { reportStatus } from '@/lib/admin/report';
+import { adminRoute, bad, isAuthorized } from '@/lib/admin/thumbtackApi';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -10,7 +11,10 @@ type Ctx = { params: Promise<{ id: string }> };
 export const PATCH = (req: Request, { params }: Ctx) => adminRoute(req, async (env) => {
   const { id } = await params;
   const body = await req.json().catch(() => null);
-  if (body?.resend === true) return report(env, id);
+  if (body?.resend === true) {
+    const known = (await readLeads(env)).leads.some((l) => l.id === id);
+    return known ? NextResponse.json(await reportStatus(env, id)) : bad('Лид не найден', 404);
+  }
   if (body?.stopAuto === true) {
     const lead = await editLead(env, id, (l) => stopAuto(l, 'Вы остановили автоответы в этом чате.'));
     return lead ? NextResponse.json({ lead }) : bad('Лид не найден', 404);
@@ -29,24 +33,8 @@ export const PATCH = (req: Request, { params }: Ctx) => adminRoute(req, async (e
   const reporting = status !== undefined && !(archived && status === 'open') && (await isAuthorized(env));
   const lead = await updateLead(env, id, { status, lostBy, answered, unsent: status && reporting });
   if (!lead) return bad('Лид не найден', 404);
-  return reporting ? report(env, id) : NextResponse.json({ lead });
+  return NextResponse.json(reporting ? await reportStatus(env, id) : { lead });
 });
-
-async function report(env: TtEnv, id: string): Promise<Response> {
-  const lead = (await readLeads(env)).leads.find((l) => l.id === id);
-  if (!lead) return bad('Лид не найден', 404);
-  let problem: string | undefined;
-  try {
-    await sendStatus(env, lead);
-  } catch (e) {
-    if (!(e instanceof ThumbtackError)) throw e;
-    // 404: Thumbtack has no such lead, as with test ones. 409: a preset job, its status is kept by Thumbtack.
-    // Trying again won't help with these.
-    if (e.status !== 404 && e.status !== 409) return NextResponse.json({ lead, problem: e.message });
-    problem = 'Thumbtack не принимает статус для этой заявки';
-  }
-  return NextResponse.json({ lead: (await updateLead(env, id, { unsent: false })) ?? lead, problem });
-}
 
 export const DELETE = (req: Request, { params }: Ctx) => adminRoute(req, async (env) => {
   await deleteLead(env, (await params).id);

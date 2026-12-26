@@ -2,12 +2,13 @@
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { formatPhone, normalizePhone } from '@/lib/admin/contacts';
-import { autoEntryText, isAutoSent, needsReply, untranslated, type Lead, type LeadStatus } from '@/lib/admin/leads';
+import { autoEntryText, confirmationProblem, isAutoSent, isBookable, needsReply, untranslated, type Lead, type LeadStatus } from '@/lib/admin/leads';
 import { PROFILES, profileName, profileOf, rulesFor, type ProfileId } from '@/lib/admin/rules';
 import { visitTimes } from '@/lib/admin/visitTimes';
 import Icon from '../Icon';
 import Sheet from '../Sheet';
 import Avatar from './Avatar';
+import BookingSheet, { type OnBook } from './BookingSheet';
 import Files from './Files';
 import { clock, dayLabel, when } from './format';
 import Mic from './Mic';
@@ -50,7 +51,7 @@ function Text({ text, ru, light = false }: { text: string; ru?: string; light?: 
   );
 }
 
-export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete, photoUrl, onTranslate, api }: {
+export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete, photoUrl, onTranslate, api, onBook, jobberEnded }: {
   lead: Lead;
   statusLabel: string;
   onBack: () => void;
@@ -71,8 +72,13 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
     /** Businesses whose reply settings are filled in. */
     ready: Record<ProfileId, boolean>;
   };
+  /** Present when Jobber is connected and these are real customers. */
+  onBook?: OnBook;
+  /** Jobber took the access back, so nothing can be booked until a new sign-in. */
+  jobberEnded: boolean;
 }) {
   const [sheet, setSheet] = useState<'' | 'menu' | 'delete' | 'refuse'>('');
+  const [booking, setBooking] = useState(false);
   const [wishing, setWishing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -198,6 +204,12 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
   const close = () => setSheet('');
   const change = (fields: LeadChange) => run(async () => { await onUpdate(l.id, fields); close(); });
   const thumbtack = `https://www.thumbtack.com/pro-inbox/messages/${encodeURIComponent(l.id)}`;
+  const bookable = isBookable(l);
+  const canBook = Boolean(onBook) && bookable;
+  const signInAgain = jobberEnded && bookable;
+  const unfinished = Boolean(l.booking) && bookable;
+  const visit = l.booking?.visitId ? l.booking : null;
+  const unconfirmed = !bookable && (l.status === 'open' || l.status === 'booked') ? confirmationProblem(l) : '';
   const aiReady = Boolean(api?.onSuggest && profile && api.ready[profile]);
 
   return (
@@ -214,8 +226,8 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
         )}
         <button onClick={() => setSheet('menu')} aria-label="Действия с заявкой" className={`${ROUND} text-primary-700 hover:bg-neutral-100`}><Icon name="more" /></button>
       </header>
-      {(l.address || times.length > 0) && (
-        <div className="flex shrink-0 flex-wrap items-start gap-x-4 gap-y-0.5 border-b border-neutral-200 bg-white px-4 py-2 text-[13px]">
+      {(l.address || times.length > 0 || canBook || signInAgain || unfinished || visit) && (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-0.5 border-b border-neutral-200 bg-white px-4 py-2 text-[13px]">
           {times.length === 1 && <p className={WHEN}><Icon name="clock" size={15} />{times[0]}</p>}
           {times.length > 1 && (
             <details className="open:w-full">
@@ -224,6 +236,26 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
             </details>
           )}
           {l.address && <p className="flex min-w-0 items-center gap-1.5 text-neutral-600"><Icon name="pin" size={15} /><span className="min-w-0 truncate">{l.address}</span></p>}
+          {visit && (
+            <div className={unconfirmed && 'w-full'}>
+              <div className="flex flex-wrap items-center gap-x-3">
+                <p className="font-semibold text-primary-800">{visit.start ? `Записан на ${when(visit.start)}` : 'Визит записан'}{visit.end && `–${clock(visit.end)}`}</p>
+                {visit.jobUrl && <a href={visit.jobUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-700">Открыть в Jobber</a>}
+              </div>
+              {unconfirmed && <p className="font-medium text-error">{unconfirmed}</p>}
+            </div>
+          )}
+          {(canBook || signInAgain || unfinished) && (
+            <div className="flex flex-wrap items-center gap-x-3">
+              {unfinished && <p>{visit ? 'Клиенту визит ещё не подтверждён.' : 'Запись в Jobber не закончена.'}</p>}
+              {canBook && <button onClick={() => setBooking(true)} className="min-h-11 text-sm font-semibold text-primary-700">{l.booking ? 'Продолжить' : 'Запланировать в Jobber'}</button>}
+              {signInAgain && (
+                <p className="font-medium text-error">
+                  Вход в Jobber закончился. <a href="/admin/settings#jobber" className="inline-flex min-h-11 items-center text-primary-700 underline underline-offset-4">Войдите в Jobber заново</a>
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -377,6 +409,8 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
           )}
         </div>
       </div>
+
+      {onBook && <BookingSheet lead={l} open={booking} onBook={onBook} onClose={() => setBooking(false)} />}
 
       <Sheet open={sheet !== ''} title={sheet === 'delete' ? 'Удалить чат?' : sheet === 'refuse' ? 'Кто отказался?' : l.name} onClose={close}>
         {sheet === 'delete' ? (

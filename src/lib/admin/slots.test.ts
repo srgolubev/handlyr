@@ -86,6 +86,16 @@ test('one chosen time is checked against the calendar and driving only', () => {
   assert.equal(fits(slotAt('09:00'), [{ ...item('00:00', '00:00'), allDay: true }], S, drive), 'overlap');
 });
 
+test('a chosen time that runs past midnight is checked on both days', () => {
+  const late = slotAt('23:00'); // until 01:00
+  const nextDay: Busy = { start: at('2026-12-30', '00:00'), end: at('2026-12-31', '00:00'), allDay: true };
+  assert.equal(fits(late, [nextDay], S, drive), 'overlap');
+  assert.equal(fits(late, [item('01:30', '02:00', '2026-12-30')], S, drive), 'travel');
+  assert.equal(fits(late, [item('02:00', '03:00', '2026-12-30')], S, drive), 'ok');
+  // Until midnight exactly, the next day isn't touched.
+  assert.equal(fits(slotAt('22:00'), [nextDay], S, drive), 'ok');
+});
+
 test('a drive that is not a number is never enough time', () => {
   assert.equal(fits(slotAt('10:00'), [visit], S, () => NaN), 'travel');
   assert.equal(fits(slotAt('20:00'), [visit], S, () => NaN), 'travel');

@@ -2,8 +2,10 @@
 
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { lastActivity, tabOf, type Lead, type LeadData, type LeadTab, type TtEnv } from '@/lib/admin/leads';
+import { isBookable, lastActivity, tabOf, type Lead, type LeadData, type LeadTab, type TtEnv } from '@/lib/admin/leads';
 import { PROFILES, profileOf, type ProfileId } from '@/lib/admin/rules';
+import type { Booked } from '@/lib/admin/booking';
+import type { BookingForm } from '@/lib/admin/bookingForm';
 import { call } from '../api';
 import Icon from '../Icon';
 import Sheet from '../Sheet';
@@ -28,7 +30,7 @@ const TABS: Record<Tab, { label: string; hint: string }> = {
 
 const PAGE = 50;
 
-export default function LeadList({ env, initial, connected, webhookUser, webhookUrl, hasKeys, authorized, canDraft, canTranslate, ready, result }: {
+export default function LeadList({ env, initial, connected, webhookUser, webhookUrl, hasKeys, authorized, canDraft, canTranslate, ready, jobber, jobberEnded, result }: {
   env: TtEnv;
   initial: LeadData;
   connected: boolean;
@@ -42,6 +44,10 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   canTranslate: boolean;
   /** Businesses whose reply settings are filled in. */
   ready: Record<ProfileId, boolean>;
+  /** Visits can be scheduled in Jobber. */
+  jobber: boolean;
+  /** Jobber took the access back. */
+  jobberEnded: boolean;
   /** How the last Thumbtack sign-in ended. */
   result: string;
 }) {
@@ -197,6 +203,21 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     replace(lead);
   }
 
+  /** Pressing again is always safe: the site checks first what was already done. */
+  async function book(id: string, form: BookingForm, seen: string, read: string): Promise<Booked> {
+    setNotice('');
+    const res = await fetch(`/api/admin/leads/${id}/booking`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ form, seen, read }),
+    }).catch(() => null);
+    const body = await res?.json().catch(() => null);
+    if (!res?.ok || !body) throw new Error(body?.error || 'Сайт не ответил. Нажмите кнопку ещё раз, проверю, что уже создано.');
+    const { lead, problem } = body as Booked;
+    replace(lead);
+    // The form closes by itself then.
+    if (lead.booking?.visitId && !isBookable(lead) && problem) setNotice(`${lead.name}: визит записан в Jobber. ${problem}`);
+    return body;
+  }
+
   async function remove(id: string) {
     await call(`/api/admin/leads/${id}${suffix}`, 'DELETE');
     closeChat();
@@ -302,7 +323,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
 
       {opened ? (
         <Chat
-          key={opened.id} lead={opened} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onDelete={remove}
+          key={opened.id} lead={opened} onBook={jobber ? book : undefined} jobberEnded={jobberEnded} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onDelete={remove}
           photoUrl={(id, message, n, big) => `/api/admin/leads/${id}/photo?${new URLSearchParams({ env, m: message, n: String(n), ...(big && { big: '1' }) })}`}
           onTranslate={canTranslate ? translate : undefined}
           api={authorized ? {

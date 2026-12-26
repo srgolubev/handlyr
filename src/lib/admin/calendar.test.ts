@@ -97,7 +97,7 @@ test('asks for the whole range, unassigned items included', async () => {
   assert.ok(query.includes('includeUnassigned: true'));
   assert.match(query, /__typename startAt endAt allDay\b/);
   // Visit.property is non-null and the others aren't: GraphQL refuses both under one name.
-  assert.match(query, /\.\.\. on Visit \{ visitProperty: property /);
+  assert.match(query, /\.\.\. on Visit \{ id visitProperty: property /);
 });
 
 test('a place needs a street or a ZIP code', async () => {
