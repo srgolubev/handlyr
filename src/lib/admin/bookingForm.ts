@@ -33,6 +33,17 @@ export const FIXED = ['name', 'phone', 'street', 'apt', 'city', 'state', 'zip', 
 /** Whether the job exists, or may exist. Then only the time, notes and message can still change. */
 export const isFixed = (b?: Booking) => Boolean(b && (b.jobId || b.pending === 'job'));
 
+/** The fields that can't change any more, when the form is for this request: what they made exists, or may exist. */
+export function fixedFields(b: Booking | undefined, requestId: string | null): readonly (keyof BookingForm)[] {
+  if (b?.visitId) return [...FIXED, 'start', 'end', 'notes'];
+  if (isFixed(b)) return FIXED;
+  const isOurClient = b?.form?.requestId === '' && (b.clientId || b.pending === 'client');
+  return isOurClient && requestId === '' ? ['name', 'phone'] : [];
+}
+
+/** Whether this is the time of a visit that exists, or may exist. Its day may have passed. */
+export const mayHavePassed = (start: string, b?: Booking) => Boolean(b && (b.visitId || b.pending === 'visit') && b.form?.start === start);
+
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 /** A visit that ends on the next day is taken for a mistake when it's longer. */
@@ -43,8 +54,8 @@ export const isUsPhone = (phone: string) => /^[2-9]\d{9}$/.test(normalizePhone(p
 /** Whether a New York date, 2026-12-29, is before today. */
 export const isPast = (date: string) => date !== '' && date < nyDate(Date.now());
 
-/** What is wrong with each field, for the owner. */
-export function bookingErrors(f: BookingForm): Partial<Record<keyof BookingForm, string>> {
+/** What is wrong with each field, for the owner. `saved` is an unfinished booking. */
+export function bookingErrors(f: BookingForm, saved?: Booking): Partial<Record<keyof BookingForm, string>> {
   const errors: Partial<Record<keyof BookingForm, string>> = {};
   if (!f.name.trim()) errors.name = 'Укажите имя клиента';
   if (f.phone.trim() && !isUsPhone(f.phone)) errors.phone = 'Нужен номер США из 10 цифр';
@@ -54,7 +65,7 @@ export function bookingErrors(f: BookingForm): Partial<Record<keyof BookingForm,
   if (!/^\d{5}(-\d{4})?$/.test(f.zip.trim())) errors.zip = 'Укажите почтовый индекс, 5 цифр';
   const [start, end] = [nyMoment(f.start), nyMoment(f.end)];
   if (start === null) errors.start = 'Укажите дату и время начала';
-  else if (isPast(f.start.slice(0, 10))) errors.start = 'Эта дата уже прошла.';
+  else if (isPast(f.start.slice(0, 10)) && !mayHavePassed(f.start, saved)) errors.start = 'Эта дата уже прошла.';
   if (end === null) errors.end = 'Укажите время конца';
   else if (start !== null && end <= start) errors.end = 'Проверьте время: конец должен быть позже начала';
   else if (start !== null && end - start > DAY) errors.end = 'Проверьте время: визит длиннее суток';
@@ -80,10 +91,10 @@ export function readForm(v: unknown): BookingForm | null {
 }
 
 /** Reads a finished form. A string says what's wrong. */
-export function parseBooking(v: unknown): BookingForm | string {
+export function parseBooking(v: unknown, saved?: Booking): BookingForm | string {
   const form = readForm(v);
   if (!form) return 'Неверные данные';
-  const [problem] = Object.values(bookingErrors(form));
+  const [problem] = Object.values(bookingErrors(form, saved));
   return problem ?? { ...form, phone: normalizePhone(form.phone), state: form.state.toUpperCase() };
 }
 

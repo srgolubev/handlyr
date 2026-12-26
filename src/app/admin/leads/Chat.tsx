@@ -209,7 +209,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
   const thumbtack = `https://www.thumbtack.com/pro-inbox/messages/${encodeURIComponent(l.id)}`;
   const canBook = Boolean(onBook) && isBookable(l);
   const visit = l.booking?.visitId ? l.booking : null;
-  const unconfirmed = l.status === 'open' || l.status === 'booked' ? confirmationProblem(l) : '';
+  const unconfirmed = !canBook && (l.status === 'open' || l.status === 'booked') ? confirmationProblem(l) : '';
   const aiReady = Boolean(api?.onSuggest && profile && api.ready[profile]);
 
   return (
@@ -247,7 +247,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onDelete,
           )}
           {canBook && (
             <div className="flex items-center gap-3">
-              {l.booking && <p>Запись в Jobber не закончена.</p>}
+              {l.booking && <p>{visit ? 'Клиенту визит ещё не подтверждён.' : 'Запись в Jobber не закончена.'}</p>}
               <button onClick={() => setBooking(true)} className="min-h-11 text-sm font-semibold text-primary-700">{l.booking ? 'Продолжить' : 'Запланировать в Jobber'}</button>
             </div>
           )}

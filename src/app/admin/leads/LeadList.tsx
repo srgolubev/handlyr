@@ -2,7 +2,7 @@
 
 import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { lastActivity, tabOf, type Lead, type LeadData, type LeadTab, type TtEnv } from '@/lib/admin/leads';
+import { isBookable, lastActivity, tabOf, type Lead, type LeadData, type LeadTab, type TtEnv } from '@/lib/admin/leads';
 import { PROFILES, profileOf, type ProfileId } from '@/lib/admin/rules';
 import type { Booked } from '@/lib/admin/booking';
 import type { BookingForm } from '@/lib/admin/bookingForm';
@@ -212,7 +212,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     const { lead, problem } = body as Booked;
     replace(lead);
     // The form closes by itself then.
-    if (lead.booking?.visitId && problem) setNotice(`${lead.name}: визит записан в Jobber. ${problem}`);
+    if (lead.booking?.visitId && !isBookable(lead) && problem) setNotice(`${lead.name}: визит записан в Jobber. ${problem}`);
     return body;
   }
 

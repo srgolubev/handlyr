@@ -132,8 +132,8 @@ export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingD
   const { list, chosen } = matchRequests(lead, requests ?? []);
   if (saved) {
     const form = { ...saved, phone: formatPhone(saved.phone) };
-    // A visit without an answer may be in the calendar already, and would overlap with itself.
-    const warning = lead.booking?.pending === 'visit' ? '' : await checkTime(form);
+    // A visit that is in the calendar, or may be, would overlap with itself.
+    const warning = lead.booking?.visitId || lead.booking?.pending === 'visit' ? '' : await checkTime(form);
     return { form, requests: list, warning, problems, duration };
   }
   // Without any request it's a new client. Otherwise, or when they are unknown, the owner says so.

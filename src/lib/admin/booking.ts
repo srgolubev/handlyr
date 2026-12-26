@@ -1,6 +1,6 @@
 import 'server-only';
 import { checkTime, plainStreet } from './bookingDraft';
-import { FIXED, isFixed, sameText, type BookingForm } from './bookingForm';
+import { fixedFields, isFixed, isPast, sameText, type BookingForm } from './bookingForm';
 import { normalizePhone } from './contacts';
 import { JobberError, jobber } from './jobberApi';
 import { confirmationProblem, isBookable, mergeMessages, stopAuto, type Booking, type Lead } from './leads';
@@ -18,8 +18,12 @@ const ENV = 'production';
 const TIMEZONE = 'America/New_York';
 /** Our clock and Jobber's may differ. */
 const SKEW = 2 * 60_000;
+const MUTATION_TIMEOUT = 30_000;
+/** How long after its start a step without an answer may still show up in Jobber. */
+const SETTLE = 2 * 60_000;
 
-const ASK_AGAIN = 'Jobber не ответил. Нажмите «Продолжить», проверю, что уже создано.';
+const ASK_AGAIN = 'Jobber не ответил. Через пару минут нажмите «Продолжить», проверю, что уже создано.';
+const NOT_YET = 'Jobber ещё не показал запись. Подождите пару минут и нажмите «Продолжить» ещё раз.';
 const SEVERAL = 'В Jobber несколько подходящих записей. Проверьте там, прежде чем продолжать.';
 const GONE = 'Записи, с которой надо продолжить, уже нет в Jobber. Проверьте там.';
 
@@ -42,6 +46,7 @@ interface Phone { number: string; normalizedPhoneNumber: string | null }
 interface Property { id: string; address: { street1: string | null; street2: string | null; postalCode: string | null } | null }
 interface Client { id: string; phones: Phone[]; clientProperties: Page<Property> }
 interface Job { id: string; jobberWebUri: string }
+interface ClientJob extends Job { createdAt: string; property: { id: string } | null; request: { id: string } | null }
 interface Visit { id: string; startAt: string | null; endAt: string | null }
 
 const CLIENT = `fragment Booked on Client {
@@ -59,7 +64,7 @@ const readClientsSince = (at: number) => `query BookingClientsSince {
   }
 }`;
 const READ_JOBS = `query BookingJobs($id: EncodedId!) {
-  client(id: $id) { jobs(first: 100) { nodes { id createdAt jobberWebUri property { id } } pageInfo { hasNextPage } } }
+  client(id: $id) { jobs(first: 100) { nodes { id createdAt jobberWebUri property { id } request { id } } pageInfo { hasNextPage } } }
 }`;
 const READ_VISITS = `query BookingVisits($id: EncodedId!) {
   job(id: $id) { visits(first: 100) { nodes { id startAt endAt } pageInfo { hasNextPage } } }
@@ -151,7 +156,7 @@ export async function book(id: string, form: BookingForm, seen = ''): Promise<Bo
 async function takeOver(id: string): Promise<Lead> {
   let refusal = '';
   const lead = await editLead(ENV, id, (l) => {
-    if (l.booking?.visitId) return l.booking.message === 'sending' ? { ...l, booking: { ...l.booking, message: 'unknown' } } : l;
+    if (l.booking?.visitId && !isBookable(l)) return l.booking.message === 'sending' ? { ...l, booking: { ...l.booking, message: 'unknown' } } : l;
     if (!isBookable(l)) refusal = 'Заявка уже не в работе, визит не записан.';
     else if (l.auto?.sending && !l.auto.stopped) refusal = 'ИИ сейчас отправляет ответ клиенту. Подождите минуту и нажмите ещё раз.';
     return refusal ? l : stopAuto(l, 'Вы записываете визит в Jobber.');
@@ -162,16 +167,16 @@ async function takeOver(id: string): Promise<Lead> {
 
 async function run(id: string, form: BookingForm, seen: string): Promise<Booked> {
   const lead = await takeOver(id);
-  if (lead.booking?.visitId) return { lead, problem: confirmationProblem(lead) || undefined };
+  if (lead.booking?.visitId && !isBookable(lead)) return { lead, problem: confirmationProblem(lead) || undefined };
 
   const old = lead.booking;
-  const fixed = isFixed(old);
-  if (fixed && FIXED.some((key) => old?.form?.[key] !== form[key])) {
-    throw new Stop('Эта работа уже отправлена в Jobber с другими данными. Откройте форму ещё раз.');
+  if (fixedFields(old, form.requestId).some((key) => old?.form?.[key] !== form[key])) {
+    throw new Stop('Часть данных уже отправлена в Jobber, а в форме они другие. Откройте форму ещё раз.');
   }
   /** What is known to exist. Records made for another request are of no use. */
   let known: Booking = { at: old?.at ?? new Date().toISOString() };
-  if (old && (fixed || old.form?.requestId === form.requestId)) known = { ...old, pending: undefined };
+  const isSameRequest = old?.form?.requestId === form.requestId;
+  if (old && isSameRequest) known = { ...old, pending: undefined, pendingAt: undefined };
   const isRecent = (at: string) => Date.parse(at) >= Date.parse(known.at) - SKEW;
 
   async function write(change: Partial<Booking>, starting = false): Promise<Lead> {
@@ -179,6 +184,11 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
     if (!next) throw new Stop('Заявка удалена из админки. Проверьте в Jobber, что уже создано.');
     if (starting && !isBookable(next)) throw new Stop('Заявка уже не в работе, запись остановлена.');
     return next;
+  }
+
+  /** Before a step is repeated: Jobber may still be working on the first try. */
+  function letSettle(step: Booking['pending']) {
+    if (old?.pending === step && Date.now() - Date.parse(old?.pendingAt ?? known.at) < SETTLE) throw new Stop(NOT_YET);
   }
 
   let checked = false;
@@ -189,10 +199,10 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
       if (warning && warning !== seen) throw new TimeWarning(warning);
       checked = true;
     }
-    await write({ pending }, true);
+    await write({ pending, pendingAt: new Date().toISOString() }, true);
     let data: T;
     try {
-      data = await jobber<T>(query, variables);
+      data = await jobber<T>(query, variables, MUTATION_TIMEOUT);
     } catch (e) {
       if (!(e instanceof JobberError)) throw e;
       if (e.unknown) throw new Stop(ASK_AGAIN);
@@ -205,29 +215,49 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
     await write({});
   }
 
+  // The visit was made and the site stopped before the rest.
+  if (known.visitId) {
+    await write({}, true);
+    return confirm(id, form, known);
+  }
+
+  const jobsOfClient = async () =>
+    nodesOf((await look<{ client: { jobs: Page<ClientJob> } | null }>(READ_JOBS, { id: known.clientId })).client?.jobs);
+  /** For jobs that aren't ours: the owner may have made one from this request by hand. */
+  function refuseSecond(jobs: ClientJob[]) {
+    if (form.requestId && jobs.some((j) => j.request?.id === form.requestId)) throw new Stop('По этой заявке в Jobber уже есть работа. Проверьте её там.');
+  }
+
   const { user } = await look<{ user: { id: string } }>(READ_USER);
 
   // A job made of these may exist already, so they stay as they were.
-  if (!fixed) {
+  if (!isFixed(old)) {
     let client: Client | null | undefined;
     if (form.requestId) {
       client = (await look<{ request: { client: Client | null } | null }>(READ_REQUEST, { id: form.requestId })).request?.client;
       if (!client) throw new Stop('Этой заявки уже нет в Jobber. Выберите другую.');
     } else {
-      const clientId = known.clientId ?? (old && await findClient([old.form ?? form, form], isRecent, known.at));
+      const clientId = known.clientId ?? (isSameRequest && old?.pending === 'client' ? await findClient(form, isRecent, known.at) : undefined);
       if (clientId) {
         ({ client } = await look<{ client: Client | null }>(READ_CLIENT, { id: clientId }));
         if (!client) throw new Stop(GONE);
       }
     }
     if (client && client.id !== known.clientId) known = { at: known.at, clientId: client.id };
+    if (form.requestId) refuseSecond(await jobsOfClient());
 
     if (!client) {
+      if (isSameRequest) letSettle('client');
       const [firstName, ...rest] = form.name.split(/\s+/);
       const phones = form.phone ? [{ number: form.phone, primary: true }] : undefined;
       await step<{ clientCreate?: { client?: { id: string } | null } }>('client', CREATE_CLIENT, { input: { firstName, lastName: rest.join(' ') || undefined, phones } },
         (data) => (data.clientCreate?.client ? { clientId: data.clientCreate.client.id } : undefined));
-    } else if (form.phone && !hasPhone(client.phones, form.phone)) {
+    } else if (form.requestId && form.phone && !hasPhone(client.phones, form.phone)) {
+      // A client made here got the phone at once. If it's gone, the owner changed it in Jobber.
+      if (isSameRequest) {
+        letSettle('client');
+        letSettle('property'); // this step would take its place in what is written down
+      }
       await step('client', EDIT_CLIENT, { id: client.id, input: { phonesToAdd: [{ number: form.phone, primary: false }] } }, () => ({}));
     }
 
@@ -240,6 +270,7 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
       known.propertyId = same[0]?.id;
     }
     if (!known.propertyId) {
+      if (old?.address === address && old.clientId === known.clientId) letSettle('property');
       const place = { street1: form.street, street2: form.apt || undefined, city: form.city, province: form.state, postalCode: form.zip, country: 'US' };
       await step<{ propertyCreate?: { properties?: { id: string }[] } }>('property', CREATE_PROPERTY, { clientId: known.clientId, input: { properties: [{ address: place }] } },
         (data) => { const made = data.propertyCreate?.properties; return made?.length === 1 ? { propertyId: made[0].id } : undefined; });
@@ -247,14 +278,17 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
   }
 
   const texts = { title: form.title || undefined, instructions: form.notes || undefined };
+  let mayHaveVisit = old?.pending === 'visit';
   if (old?.pending === 'job') {
-    type Found = Job & { createdAt: string; property: { id: string } | null };
-    const { client } = await look<{ client: { jobs: Page<Found> } | null }>(READ_JOBS, { id: known.clientId });
+    const jobs = await jobsOfClient();
     const taken = new Set((await readLeads(ENV)).leads.filter((l) => l.id !== id).map((l) => l.booking?.jobId));
-    const job = only(nodesOf(client?.jobs).filter((j) => isRecent(j.createdAt) && j.property?.id === known.propertyId && !taken.has(j.id)));
+    const job = only(jobs.filter((j) => isRecent(j.createdAt) && j.property?.id === known.propertyId && !taken.has(j.id)));
     if (job) known = { ...known, ...jobIds(job) };
+    else refuseSecond(jobs);
+    mayHaveVisit = Boolean(job);
   }
   if (!known.jobId) {
+    letSettle('job');
     await step<{ jobCreate?: { job?: Job | null } }>('job', CREATE_JOB, {
       input: {
         propertyId: known.propertyId, requestId: form.requestId || undefined, ...texts,
@@ -263,7 +297,7 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
     }, (data) => (data.jobCreate?.job ? jobIds(data.jobCreate.job) : undefined));
   }
 
-  if (old?.pending === 'visit') {
+  if (mayHaveVisit) {
     const { job } = await look<{ job: { visits: Page<Visit> } | null }>(READ_VISITS, { id: known.jobId });
     const visit = only(nodesOf(job?.visits));
     if (visit) {
@@ -276,6 +310,8 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
     }
   }
   if (!known.visitId) {
+    letSettle('visit');
+    if (isPast(form.start.slice(0, 10))) throw new Stop('Эта дата уже прошла, а визита в Jobber нет. Укажите новую дату.');
     const schedule = { startAt: jobberTime(form.start), endAt: jobberTime(form.end), notifyTeam: false, teamMemberIdsToAssign: [user.id] };
     await step<{ visitCreate?: { createdVisits?: Visit[] } }>('visit', CREATE_VISIT, { jobId: known.jobId, input: { visits: [{ ...texts, schedule }] } },
       (data) => (data.visitCreate?.createdVisits?.[0] ? visitIds(data.visitCreate.createdVisits[0]) : undefined));
@@ -283,12 +319,12 @@ async function run(id: string, form: BookingForm, seen: string): Promise<Booked>
   return confirm(id, form, known);
 }
 
-/** A client this booking may have created: with the phone we gave, or the name when there was none. */
-async function findClient(forms: BookingForm[], isRecent: (at: string) => boolean, at: string): Promise<string | undefined> {
+/** The client that a try without an answer may have created. Without a phone in the form ours has none either, unlike a namesake. */
+async function findClient(form: BookingForm, isRecent: (at: string) => boolean, at: string): Promise<string | undefined> {
   type Found = { id: string; name: string | null; createdAt: string; phones: Phone[] };
   const { clients } = await look<{ clients: Page<Found> }>(readClientsSince(Date.parse(at) - SKEW));
   return only(nodesOf(clients).filter((c) => isRecent(c.createdAt)
-    && forms.some((f) => (f.phone ? hasPhone(c.phones, f.phone) : sameText(c.name ?? '') === sameText(f.name)))))?.id;
+    && (form.phone ? hasPhone(c.phones, form.phone) : !c.phones.length && sameText(c.name ?? '') === sameText(form.name))))?.id;
 }
 
 /** After the visit exists: the status, then the message. A failure here changes nothing in Jobber. */
@@ -314,15 +350,22 @@ async function confirm(id: string, form: BookingForm, booking: Booking): Promise
     return done();
   }
   if (!form.message) return done();
+  if (isPast(form.start.slice(0, 10))) {
+    problems.push('Визит уже прошёл, подтверждение не отправлено.');
+    return done();
+  }
 
   const mark = (message: Booking['message']) => (l: Lead): Lead => ({ ...l, booking: { ...l.booking!, message } });
   // Written down first: after a crash it must not go out a second time.
   let mine = false;
   lead = (await editLead(ENV, id, (l) => {
     if (l.status !== 'booked' || !l.booking || l.booking.message) return l;
+    // After a crash the owner may have sent it by hand.
+    if (l.messages.some((m) => m.from === 'business' && m.text === form.message)) return mark('sent')(l);
     mine = true;
     return mark('sending')(l);
   })) ?? lead;
+  if (!mine && lead.booking?.message === 'sent') return done();
   if (!mine) {
     problems.push('Заявку изменили, пока создавался визит. Подтверждение не отправлено.');
     return done();

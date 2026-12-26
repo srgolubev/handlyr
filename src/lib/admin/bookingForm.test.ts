@@ -73,6 +73,15 @@ test('a day that has passed is refused, earlier today is not', () => {
   assert.deepEqual(on('2026-12-26'), {});
 });
 
+test('a passed day is allowed for a visit that may exist', () => {
+  const old = { ...form, start: '2026-12-25T09:00', end: '2026-12-25T10:00' };
+  const saved = (extra: Partial<Booking>): Booking => ({ at: lead.createdAt, form: old, ...extra });
+  assert.deepEqual(bookingErrors(old, saved({ pending: 'visit' })), {});
+  assert.deepEqual(bookingErrors(old, saved({ visitId: 'visit' })), {});
+  assert.deepEqual(Object.keys(bookingErrors(old, saved({ jobId: 'job' }))), ['start']);
+  assert.deepEqual(Object.keys(bookingErrors({ ...old, start: '2026-12-25T08:00' }, saved({ pending: 'visit' }))), ['start']);
+});
+
 test('each problem belongs to its field', () => {
   assert.deepEqual(bookingErrors(form), {});
   const empty = Object.fromEntries(Object.keys(form).map((k) => [k, ''])) as unknown as BookingForm;
@@ -115,11 +124,14 @@ test('the confirmation names the day and hour in both languages', () => {
   assert.deepEqual(confirmation('Alex', ''), { en: '', ru: '' });
 });
 
-test('only an open or booked lead without a visit can be booked', () => {
+test('only an open or booked lead with something left to do can be booked', () => {
   const withBooking = (booking: Partial<Booking>): Lead => ({ ...lead, booking: { at: lead.createdAt, ...booking } });
   assert.equal(isBookable(lead), true);
   assert.equal(isBookable({ ...lead, status: 'booked' }), true);
   assert.equal(isBookable(withBooking({ jobId: 'job', pending: 'visit' })), true);
-  assert.equal(isBookable(withBooking({ visitId: 'visit' })), false);
+  // The visit exists, but the status and message are left to do.
+  assert.equal(isBookable(withBooking({ visitId: 'visit' })), true);
+  for (const message of ['sending', 'sent', 'unknown'] as const) assert.equal(isBookable(withBooking({ visitId: 'visit', message })), false);
+  assert.equal(isBookable({ ...withBooking({ visitId: 'visit' }), status: 'booked' }), false);
   for (const status of ['done', 'lost', 'archived'] as const) assert.equal(isBookable({ ...lead, status }), false);
 });

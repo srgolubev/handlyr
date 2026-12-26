@@ -62,7 +62,7 @@ export interface Auto {
   log: AutoEntry[];
 }
 
-/** A visit scheduled in Jobber from here. Finished once it has a `visitId`. */
+/** A visit scheduled in Jobber from here. */
 export interface Booking {
   /** When the first attempt began. */
   at: string;
@@ -70,6 +70,8 @@ export interface Booking {
   form?: BookingForm;
   /** The step that was started and has no answer yet. */
   pending?: 'client' | 'property' | 'job' | 'visit';
+  /** When that step began. */
+  pendingAt?: string;
   clientId?: string;
   /** What `propertyId` stands for. */
   address?: string;
@@ -120,8 +122,10 @@ export interface Lead {
   booking?: Booking;
 }
 
-/** Whether a visit can still be scheduled in Jobber. */
-export const isBookable = (l: Lead) => (l.status === 'open' || l.status === 'booked') && !l.booking?.visitId;
+/** Whether a visit can still be scheduled in Jobber, or one is there and the status and message are left to do. */
+export const isBookable = (l: Lead) => (l.booking?.visitId
+  ? l.status === 'open' && !l.booking.message
+  : l.status === 'open' || l.status === 'booked');
 
 /** What the owner should know about the confirmation of a scheduled visit. Empty when it's fine. */
 export function confirmationProblem(l: Lead): string {

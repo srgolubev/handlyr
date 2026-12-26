@@ -18,7 +18,7 @@ export const POST = (req: Request, { params }: Ctx) => adminRoute(req, async (en
   if (!isBookable(lead) && !lead.booking?.visitId) return bad('Эту заявку уже нельзя запланировать', 409);
   if (!(await jobberReady())) return bad('Сначала войдите в Jobber', 409);
   const body = await req.json().catch(() => null);
-  const form = parseBooking(body?.form);
+  const form = parseBooking(body?.form, lead.booking);
   if (typeof form === 'string') return bad(form);
   return NextResponse.json(await book(id, form, typeof body.seen === 'string' ? body.seen : ''));
 });

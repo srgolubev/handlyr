@@ -229,4 +229,5 @@ test('a visit that may exist is not reported as an overlap with itself', async (
   visits = [visit('10:00', '12:00')];
   assert.equal((await draft({ ...lead, booking: { at: lead.createdAt, form } })).warning, 'Пересекается с другим визитом');
   assert.equal((await draft({ ...lead, booking: { at: lead.createdAt, form, pending: 'visit' } })).warning, '');
+  assert.equal((await draft({ ...lead, booking: { at: lead.createdAt, form, visitId: 'visit' } })).warning, '');
 });

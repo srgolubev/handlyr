@@ -5,9 +5,9 @@ import { flushSync } from 'react-dom';
 import type { Booked } from '@/lib/admin/booking';
 import type { BookingDraft } from '@/lib/admin/bookingDraft';
 import {
-  bookingErrors, confirmation, endFrom, endOn, firstNameOf, FIXED, isFixed, isPast, LIMITS, parseBooking, type BookingForm,
+  bookingErrors, confirmation, endFrom, endOn, firstNameOf, fixedFields, isFixed, isPast, LIMITS, mayHavePassed, parseBooking, type BookingForm,
 } from '@/lib/admin/bookingForm';
-import type { Lead } from '@/lib/admin/leads';
+import { isBookable, type Lead } from '@/lib/admin/leads';
 import { call } from '../api';
 import Sheet from '../Sheet';
 import { when } from './format';
@@ -59,8 +59,8 @@ export default function BookingSheet({ lead, open, onBook, onClose }: { lead: Le
     saving.current = true;
     try {
       const result = await onBook(lead.id, form, seen);
-      if (JSON.stringify(result.lead.booking?.form) === JSON.stringify(parseBooking(form))) edited.current = false;
-      if (result.lead.booking?.visitId) leave();
+      if (JSON.stringify(result.lead.booking?.form) === JSON.stringify(parseBooking(form, lead.booking))) edited.current = false;
+      if (result.lead.booking?.visitId && !isBookable(result.lead)) leave();
       return result;
     } finally {
       saving.current = false;
@@ -137,8 +137,8 @@ function Fields({ lead, draft, onBook, onEdit }: Inside & { draft: BookingDraft 
   /** The answer to the last press. With `what` it's about that time only. */
   const [note, setNote] = useState({ text: '', what: '' });
   const button = useRef<HTMLButtonElement>(null);
-  const fixed = isFixed(lead.booking);
-  const isStill = (name: string) => fixed && (FIXED as readonly string[]).includes(name);
+  const still = fixedFields(lead.booking, requestId);
+  const isStill = (name: string) => (still as readonly string[]).includes({ date: 'start', from: 'start', to: 'end' }[name] ?? name);
 
   const start = typed.date && typed.from ? `${typed.date}T${typed.from}` : '';
   const usualEnd = endFrom(start, draft.duration);
@@ -148,11 +148,12 @@ function Fields({ lead, draft, onBook, onEdit }: Inside & { draft: BookingDraft 
   const written = confirmation(firstNameOf(typed.name), start);
   const form: BookingForm = { ...texts, start, end, requestId, message: ownMessage ?? written.en };
 
-  const problems = bookingErrors(form);
+  const problems = bookingErrors(form, lead.booking);
+  const tooLate = isPast(date) && !mayHavePassed(start, lead.booking);
   const errors: Record<string, string | false | undefined> = {
     ...problems,
-    date: date ? isPast(date) && 'Эта дата уже прошла.' : 'Укажите дату',
-    from: from ? date && !isPast(date) && problems.start && 'Такого времени в этот день нет' : 'Укажите время начала',
+    date: date ? tooLate && 'Эта дата уже прошла.' : 'Укажите дату',
+    from: from ? date && !tooLate && problems.start && 'Такого времени в этот день нет' : 'Укажите время начала',
     to: to ? !problems.start && problems.end : 'Укажите время конца',
   };
 
@@ -224,7 +225,13 @@ function Fields({ lead, draft, onBook, onEdit }: Inside & { draft: BookingDraft 
       <fieldset disabled={saving} className="min-w-0 space-y-3">
         {draft.problems.map((p) => <p key={p} role="alert" className="text-sm font-medium text-error">{p}</p>)}
 
-        {fixed && <p className="text-sm text-neutral-600">Клиент, адрес и работа уже отправлены в Jobber. Если нужно, поменяйте их там.</p>}
+        {still.length > 0 && (
+          <p className="text-sm text-neutral-600">
+            {lead.booking?.visitId ? 'Визит уже в Jobber. Осталось отметить заявку и подтвердить визит клиенту.'
+              : isFixed(lead.booking) ? 'Клиент, адрес и работа уже отправлены в Jobber. Если нужно, поменяйте их там.'
+                : 'Клиент уже отправлен в Jobber. Имя и телефон можно поменять только там.'}
+          </p>
+        )}
         <div><label className={LABEL}>Клиент<input required {...text('name')} /></label>{error('name')}</div>
         <div><label className={LABEL}>Телефон<input type="tel" {...text('phone')} /></label>{error('phone')}</div>
         <fieldset className="space-y-3">
@@ -244,7 +251,7 @@ function Fields({ lead, draft, onBook, onEdit }: Inside & { draft: BookingDraft 
             <div><label className={LABEL}>Начало<input type="time" required {...text('from')} /></label>{error('from')}</div>
             <div>
               <label className={LABEL}>
-                Конец<input type="time" required {...field('to')} value={to} onChange={(e) => { onEdit(); setOwnTo(e.target.value); }} />
+                Конец<input type="time" required readOnly={isStill('to')} {...field('to')} value={to} onChange={(e) => { onEdit(); setOwnTo(e.target.value); }} />
               </label>
               {error('to')}
             </div>
@@ -260,7 +267,7 @@ function Fields({ lead, draft, onBook, onEdit }: Inside & { draft: BookingDraft 
         <div>
           <label className={LABEL}>
             Заявка
-            <select required disabled={fixed} {...field('requestId')} value={requestId ?? '?'} onChange={(e) => { onEdit(); setRequestId(e.target.value); }}>
+            <select required disabled={isStill('requestId')} {...field('requestId')} value={requestId ?? '?'} onChange={(e) => { onEdit(); setRequestId(e.target.value); }}>
               {requestId === null && <option value="?" disabled>Выберите</option>}
               <option value="">Новый клиент</option>
               {requestId && !draft.requests.some((r) => r.id === requestId) && <option value={requestId}>Выбранная раньше</option>}
