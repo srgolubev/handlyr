@@ -233,6 +233,33 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
     return () => events.forEach((e) => view.removeEventListener(e, fit));
   }, []);
 
+  // With the keyboard open an iPhone lets a finger drag the whole page away from under the chat.
+  // Only what has something to scroll may move.
+  useEffect(() => {
+    const box = screen.current;
+    if (!box) return;
+    let from = { x: 0, y: 0 };
+    const start = (e: TouchEvent) => { from = { x: e.touches[0].clientX, y: e.touches[0].clientY }; };
+    const move = (e: TouchEvent) => {
+      const target = e.target as Element;
+      if (!e.cancelable || e.touches.length > 1 || target.closest('dialog')) return;
+      if (target instanceof HTMLTextAreaElement && target.selectionStart !== target.selectionEnd) return; // Dragging the end of a selection.
+      const down = from.y - e.touches[0].clientY;
+      if (Math.abs(from.x - e.touches[0].clientX) > Math.abs(down)) return; // Reply ideas go sideways.
+      for (let el: Element | null = target; el && el !== box; el = el.parentElement) {
+        const room = down > 0 ? el.scrollHeight - el.clientHeight - el.scrollTop : el.scrollTop;
+        if (room > 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return;
+      }
+      e.preventDefault();
+    };
+    box.addEventListener('touchstart', start, { passive: true });
+    box.addEventListener('touchmove', move, { passive: false });
+    return () => {
+      box.removeEventListener('touchstart', start);
+      box.removeEventListener('touchmove', move);
+    };
+  }, []);
+
   useEffect(() => {
     if (opened.current) return;
     opened.current = true;
