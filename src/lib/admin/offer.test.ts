@@ -76,6 +76,7 @@ test('questions about the job are left alone', () => {
     'May I look at 2 photos?', 'Do you need this done today, or is your schedule flexible?', 'When do you need this done, this week or next week?',
     'Is this something you need today?', 'I see you\'re hoping to have this done by Friday. What size is the TV?', 'Will the dresser arrive tomorrow or is it already there?',
     'Just checking in. Do you still need the TV mounted on Monday?', 'I\'ll get that confirmed for you shortly.', 'I have some availability. What size is the TV?',
+    'Thanks for reaching out today!', 'Just checking in on your request from Friday.',
   ]) for (const slots of [FREE, null]) {
     ok(text, { slots });
     ok(text, { slots, auto: null });
@@ -109,7 +110,7 @@ test('days and times that nobody offered are refused', () => {
     'Tomorrow is fine.', 'Tonight?', 'Next week works.', 'How about the weekend?', 'I can come December 31.', 'I can come 12/31.', 'I can come the 31st.', 'Is Thurs OK?',
     'Would 3 PM work?', 'Would 3:30 work?', 'How about noon?', '3 o’clock?', 'I can come at 3.', 'I can come after 3 if you like.', 'I can come today.',
     'I have some availability this week.', 'I should be able to come this afternoon.', 'I can come this evening.', 'I\'m free this morning.',
-    'Would Monday work, or do you need it sooner?', 'Do you need this done today, or would Monday work?', 'Do you need me to do it Monday?', 'You\'ll have it done by Friday.',
+    'Want to get this done Monday at 3 PM?', 'Thanks for reaching out today! Friday works.', 'I can do your request Friday.', 'Would Monday work, or do you need it sooner?', 'Do you need this done today, or would Monday work?', 'Do you need me to do it Monday?', 'You\'ll have it done by Friday.',
     'I can have it done by Friday if you need.', 'Can I stop by Friday?', 'Do you need me to come by Friday?',
   ]) {
     bad(text);

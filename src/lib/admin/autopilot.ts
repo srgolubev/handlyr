@@ -131,8 +131,8 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
   if (kind === 'reply' && lead.auto.replies >= MAX_REPLIES) return void (await stop(id, 'ИИ уже ответил два раза. Дальше отвечайте сами.'));
   if ((await sentToday()) >= DAY_LIMIT) return void (await stop(id, `За сутки ушло ${DAY_LIMIT} автоматических сообщений. Проверьте чаты.`));
 
-  const slots = kind === 'reply' && (await mayOffer()) ? await freeTimes(lead) : null;
-  const { reply, russian, offers, finished, reason } = await decide(lead, rules, await unattendedModel(), kind, slots);
+  const times = !(await mayOffer()) ? 'off' : kind === 'reply' ? await freeTimes(lead) : null;
+  const { reply, russian, offers, finished, reason } = await decide(lead, rules, await unattendedModel(), kind, times);
   if (!reply) return void (await stop(id, reason));
 
   // The AI took a while. Look again before anything goes out.

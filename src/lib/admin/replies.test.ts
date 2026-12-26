@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -197,13 +198,32 @@ test('with Jobber down replies work as before', async () => {
   assert.doesNotMatch(question.system + question.text, /free_times/);
 });
 
-test('with the switch off automatic replies don\'t read the calendar', async () => {
+test('with the switch off automatic replies are what they were before offers', async () => {
+  // Of the question as commit 8dcd63a asked it. Meant to change only when the prompts without offers do.
+  const BEFORE = { reply: '2e07f9c8c59c7a78', followup: 'cc8897b9ad7eb3d1' };
   switchOffers(false);
-  answer = PLAIN;
+  const lead = savedLead();
+  const asked: Record<string, string> = {};
+  for (const [kind, due] of [['reply', { replyAt: now() }], ['followup', { replyAt: undefined, followUpAt: now() }]] as const) {
+    for (const reply of ['Thanks for reaching out today! What size is the TV?', 'Got it, tomorrow at 10 AM. Let me confirm my schedule first.', 'You\'re booked {for} Friday.']) {
+      save('thumbtack.json', { leads: [{ ...lead, auto: { ...lead.auto, ...due } }], reviews: [], lastEventAt: '' });
+      [answer, sent, steps] = [{ reply, russian: 'Перевод' } as Answer, [], []];
+      await runAutopilot();
+      assert.deepEqual(sent, [reply]);
+      assert.deepEqual(steps, ['messages', 'ai', 'messages', 'send']);
+    }
+    asked[kind] = createHash('sha256').update(JSON.stringify(question)).digest('hex').slice(0, 16);
+  }
+  assert.deepEqual(asked, BEFORE);
+});
+
+test('with the switch on the checks run without a calendar too', async () => {
+  calendars = [null];
+  answer = { ...PLAIN, reply: 'I can come tomorrow at 10 AM.' };
   await runAutopilot();
-  assert.deepEqual(steps, ['messages', 'ai', 'messages', 'send']);
-  assert.doesNotMatch(question.system + question.text, /free_times/);
-  assert.match(question.system, /While you ask about the job, don't mention a day or time/);
+  assert.deepEqual(sent, []);
+  assert.equal(savedLead().auto?.log.at(-1)?.note, FLAW);
+  assert.match(question.system, /You can't see the owner's calendar.* While you ask about the job, don't mention a day or time/);
 });
 
 test('switching offers off while the AI writes stops the lead', async () => {

@@ -128,6 +128,11 @@ const NEEDED = /\b(?:deadline|done|need\w*|finish\w*|complete\w*|ready|arriv\w*|
 const THEIR_DEADLINE = /\byou\b.*\b(?:hop\w+|need\w*|want\w*|like|looking)\b.*\b(?:by|before)(?: \w+)? $/i;
 /** Turns such a sentence into an offer. */
 const OUR_VISIT = /\b(?:come|stop|swing|drop|visit|free|available|how about|let's|would (?!you)|(?:me|us) to|(?:can|could|shall|should) (?:I|we)|(?:I|we)(?:'ll| will| can))\b/i;
+/** When the customer wrote, not when we come. */
+const THEY_WROTE = new RegExp([
+  String.raw`\b(?:thanks|thank you) for (?:reaching out|your (?:message|request)) today\b`,
+  String.raw`\b(?:checking in|following up) (?:on|about) your (?:request|message) from (?:today|${WEEKDAY})\b`,
+].join('|'), 'i');
 const ANSWERING = /\b(?:send|share|photos?|pictures?|reply|answer|get back|let you know|I'll confirm)\b/i;
 const CONFIRMING = new RegExp([
   String.raw`\b(?:let me|I'll|I will|I (?:still )?(?:need|have) to)(?: need to| \w+)? (?:confirm|check)(?:\b[^.!?]*\b(?:schedule|calendar|availability|shortly|soon)\b|(?: it| that| this)?(?: first)?[.,!])`,
@@ -154,9 +159,10 @@ function claimsBooked(sentence: string): boolean {
   return !sentence.endsWith('?') && (SEE_YOU.test(sentence) || (claim !== null && !NOT_YET.test(sentence.slice(0, claim.index))));
 }
 
+/** With a clock time it's about the visit. */
 function asksWhenNeeded(sentence: string): boolean {
-  const before = sentence.slice(0, Math.max(0, Math.min(...[DAY, CLOCK].map((r) => sentence.search(r)).filter((at) => at >= 0))));
-  return !OUR_VISIT.test(sentence) && (sentence.endsWith('?') ? NEEDED.test(before) : THEIR_DEADLINE.test(before));
+  const before = sentence.slice(0, Math.max(0, sentence.search(DAY)));
+  return sentence.search(CLOCK) < 0 && !OUR_VISIT.test(sentence) && (sentence.endsWith('?') ? NEEDED.test(before) : THEIR_DEADLINE.test(before));
 }
 
 export interface Written {
@@ -186,7 +192,7 @@ export function timeFlaws({ reply, russian, offers, auto }: Written, slots: Slot
       if (OPEN.test(sentence)) wrong = true;
       if (asksWhenNeeded(sentence)) continue;
       const answering = ANSWERING.test(sentence) && !VISIT.test(sentence);
-      const days = daysIn(sentence).filter((d) => !(answering && d === today));
+      const days = daysIn(sentence.replace(THEY_WROTE, '')).filter((d) => !(answering && d === today));
       const clocks = clocksIn(sentence);
       if (days.length + clocks.length > 0) {
         named = true;

@@ -87,18 +87,21 @@ export interface Decision {
 
 const DECISION = {
   type: 'object',
-  properties: {
-    send: { type: 'boolean' }, finished: { type: 'boolean' }, reason: { type: 'string' }, reply: { type: 'string' }, russian: { type: 'string' },
-    offers: OFFERS, job_clear: { type: 'boolean', description: 'Whether nothing about the job is left to ask.' },
-  },
-  required: ['send', 'finished', 'reason', 'reply', 'russian', 'offers', 'job_clear'],
+  properties: { send: { type: 'boolean' }, finished: { type: 'boolean' }, reason: { type: 'string' }, reply: { type: 'string' }, russian: { type: 'string' } },
+  required: ['send', 'finished', 'reason', 'reply', 'russian'],
   additionalProperties: false,
+};
+const DECISION_WITH_TIMES = {
+  ...DECISION,
+  properties: { ...DECISION.properties, offers: OFFERS, job_clear: { type: 'boolean', description: 'Whether nothing about the job is left to ask.' } },
+  required: [...DECISION.required, 'offers', 'job_clear'],
 };
 
 const TASKS = {
   reply: 'Answer this customer.',
-  followup: 'The customer has not answered your last message for a while. Write one short friendly reminder of 1-2 sentences that makes it easy to answer. Don\'t repeat your last message, don\'t press, don\'t offer discounts. Keep silent if the customer said they would write later, or if the next step is the owner\'s. Don\'t name a visit time or mention any other day or time.',
+  followup: 'The customer has not answered your last message for a while. Write one short friendly reminder of 1-2 sentences that makes it easy to answer. Don\'t repeat your last message, don\'t press, don\'t offer discounts. Keep silent if the customer said they would write later, or if the next step is the owner\'s.',
 };
+const NO_TIMES = ' Don\'t name a visit time or mention any other day or time.';
 
 const LONGEST = 1200;
 const amounts = (text: string) => [...text.matchAll(/\$\s?(\d[\d,]*(?:\.\d+)?)/g)].map((m) => Number(m[1].replace(/,/g, '')));
@@ -112,21 +115,27 @@ function flaw(reply: string, lead: Lead, rules: Rules): string {
   return '';
 }
 
-/** Decides on a message nobody will check before it's sent. A reminder never offers times, so it gets no `slots`. */
-export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: keyof typeof TASKS, slots: Slot[] | null): Promise<Decision> {
+/**
+ * Decides on a message nobody will check before it's sent. A reminder never offers times: its `slots` are null.
+ * With 'off' nothing about times is asked of the AI or checked.
+ */
+export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: keyof typeof TASKS, times: Slot[] | null | 'off'): Promise<Decision> {
+  const off = times === 'off';
+  const slots = off ? null : times;
   const got = await askJson<Partial<Decision> & { send?: boolean; job_clear?: boolean }>(model, {
-    system: autoPrompt(rules, slots !== null), schema: DECISION, ...ask(lead, `${nowInNewYork()} ${TASKS[kind]}`, slots),
+    system: autoPrompt(rules, off ? 'off' : slots !== null), schema: off ? DECISION : DECISION_WITH_TIMES,
+    ...ask(lead, `${nowInNewYork()} ${TASKS[kind]}${!off && kind === 'followup' ? NO_TIMES : ''}`, slots),
   });
   const reason = typeof got.reason === 'string' ? got.reason.trim().slice(0, 300) : '';
   const silent = (why: string): Decision => ({ reply: '', russian: '', offers: [], finished: true, reason: why });
   const reply = typeof got.reply === 'string' ? got.reply.trim() : '';
   if (got.send !== true || !reply) return silent(reason || 'ИИ решил не отвечать.');
-  const offers = idsOf(got.offers);
+  const offers = off ? [] : idsOf(got.offers);
   const russian = (got.russian ?? '').trim();
   const finished = got.finished === true;
   const [wrong] = [
     flaw(reply, lead, rules),
-    ...timeFlaws({ reply, russian, offers, auto: { clear: got.job_clear === true, finished } }, slots, customerWords(lead)),
+    ...(off ? [] : timeFlaws({ reply, russian, offers, auto: { clear: got.job_clear === true, finished } }, slots, customerWords(lead))),
   ].filter(Boolean);
   if (wrong) return silent(wrong);
   return { reply: fillTimes(reply, offers, slots ?? [], 'en'), russian: fillTimes(russian, offers, slots ?? [], 'ru'), offers, finished, reason };
