@@ -2,11 +2,12 @@ import 'server-only';
 import { askJson } from './ai';
 import { AiError, type Part } from './aiError';
 import type { AiModel } from './aiModels';
-import { autoPrompt, systemPrompt } from './draftRules';
+import { isUsPhone, LIMITS, nameOf, type BookingForm } from './bookingForm';
+import { autoPrompt, BOOKING_PROMPT, systemPrompt } from './draftRules';
 import type { Lead } from './leads';
 import { customerWords, fillTimes, IN_DRAFT, slotList, timeFlaws } from './offer';
 import type { Rules } from './rules';
-import type { Slot } from './slots';
+import { nyMoment, type Slot } from './slots';
 
 export interface Draft {
   reply: string;
@@ -139,4 +140,46 @@ export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: key
   ].filter(Boolean);
   if (wrong) return silent(wrong);
   return { reply: fillTimes(reply, offers, slots ?? [], 'en'), russian: fillTimes(russian, offers, slots ?? [], 'ru'), offers, finished, reason };
+}
+
+const EXTRACTED = ['name', 'phone', 'street', 'apt', 'city', 'state', 'zip', 'start', 'title', 'notes'] as const;
+export type Extracted = Pick<BookingForm, (typeof EXTRACTED)[number]>;
+
+const BOOKING = {
+  type: 'object',
+  properties: Object.fromEntries(EXTRACTED.map((key) => [key, { type: 'string' }])),
+  required: [...EXTRACTED],
+  additionalProperties: false,
+};
+
+const inNewYork = (iso: string) =>
+  new Date(iso).toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'full', timeStyle: 'short' });
+
+/** What was agreed in the chat, for the booking form. Unlike a reply, this needs the phone and address. */
+export async function extractBooking(lead: Lead, model: AiModel): Promise<Extracted> {
+  const known = JSON.stringify({
+    customer_name: nameOf(lead),
+    phone_from_thumbtack: lead.phone,
+    address: lead.address,
+    service: lead.category,
+    request: lead.description,
+    request_sent_at: inNewYork(lead.createdAt),
+    questionnaire: lead.details,
+    requested_times: lead.times.map((t) => ({ start: inNewYork(t.start), end: t.end && inNewYork(t.end) })),
+    conversation: lead.messages.map((m) => ({ from: m.from, sent_at: inNewYork(m.sentAt), text: m.text })),
+  }, null, 1);
+  const got = await askJson<Record<string, unknown>>(model, {
+    system: BOOKING_PROMPT, schema: BOOKING, content: [{ type: 'text', text: `<lead>\n${known}\n</lead>\n\n${nowInNewYork()} Fill in the form.` }],
+  });
+  const said = Object.fromEntries(EXTRACTED.map((key) => {
+    const value = got?.[key];
+    return [key, typeof value === 'string' ? value.trim().slice(0, LIMITS[key]) : ''];
+  })) as Extracted;
+  return {
+    ...said,
+    phone: isUsPhone(said.phone) ? said.phone : '',
+    state: /^[a-z]{2}$/i.test(said.state) ? said.state.toUpperCase() : '',
+    zip: /^\d{5}(-\d{4})?$/.test(said.zip) ? said.zip : '',
+    start: (nyMoment(said.start) ?? 0) > Date.now() ? said.start : '',
+  };
 }

@@ -23,6 +23,8 @@ function nyClock(at: number): number {
 
 const dateOf = (utc: number) => new Date(utc).toISOString().slice(0, 10);
 export const nyDate = (at: number) => dateOf(nyClock(at));
+/** The New York time at a moment, as 2026-12-29T10:00. */
+export const nyLocal = (at: number) => new Date(nyClock(at)).toISOString().slice(0, 16);
 
 /** The moment of a New York date (YYYY-MM-DD) and minutes from its midnight. */
 export function nyTime(date: string, minutes: number): number {
@@ -31,15 +33,25 @@ export function nyTime(date: string, minutes: number): number {
   return guess - offset(guess - offset(guess));
 }
 
-const coversDay = (b: Busy, date: string) => nyDate(b.start) <= date && date <= nyDate(Math.max(b.start, b.end - 1));
+/** The moment of a New York time such as 2026-12-29T10:00. Null when there is no such time. */
+export function nyMoment(local: string): number | null {
+  const [, date, hours, minutes] = /^(\d{4}-\d\d-\d\d)T(\d\d):(\d\d)$/.exec(local) ?? [];
+  if (!date || Number.isNaN(Date.parse(date))) return null;
+  const at = nyTime(date, Number(hours) * 60 + Number(minutes));
+  return nyLocal(at) === local ? at : null;
+}
+
+/** The New York days something touches, the first and the last. */
+const daysOf = ({ start, end }: Slot) => [nyDate(start), nyDate(Math.max(start, end - 1))];
 
 /** Whether a time is clear of the calendar, with room to drive. Ignores working hours and notice. */
 export function fits(slot: Slot, busy: Busy[], s: Schedule, drive: Drive): 'ok' | 'overlap' | 'travel' {
-  const date = nyDate(slot.start);
-  if (busy.some((b) => (b.allDay ? coversDay(b, date) : b.start < slot.end && b.end > slot.start))) return 'overlap';
+  const [first, last] = daysOf(slot);
+  const sameDay = (b: Busy) => { const [from, to] = daysOf(b); return from <= last && to >= first; };
+  if (busy.some((b) => (b.allDay ? sameDay(b) : b.start < slot.end && b.end > slot.start))) return 'overlap';
   const timed = busy.filter((b) => !b.allDay);
-  const before = timed.filter((b) => b.end <= slot.start && nyDate(b.end) === date);
-  const after = timed.filter((b) => b.start >= slot.end && nyDate(b.start) === date);
+  const before = timed.filter((b) => b.end <= slot.start && nyDate(b.end) === first);
+  const after = timed.filter((b) => b.start >= slot.end && nyDate(b.start) === last);
   const lastEnd = Math.max(...before.map((b) => b.end));
   const nextStart = Math.min(...after.map((b) => b.start));
   const short = (visit: Busy, way: 'from' | 'to', gap: number) => !(gap >= (drive(visit, way) + s.parking) * MINUTE); // NaN is not enough

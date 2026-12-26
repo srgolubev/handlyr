@@ -28,7 +28,7 @@ const TABS: Record<Tab, { label: string; hint: string }> = {
 
 const PAGE = 50;
 
-export default function LeadList({ env, initial, connected, webhookUser, webhookUrl, hasKeys, authorized, canDraft, canTranslate, ready, result }: {
+export default function LeadList({ env, initial, connected, webhookUser, webhookUrl, hasKeys, authorized, canDraft, canTranslate, ready, jobber, result }: {
   env: TtEnv;
   initial: LeadData;
   connected: boolean;
@@ -42,6 +42,8 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   canTranslate: boolean;
   /** Businesses whose reply settings are filled in. */
   ready: Record<ProfileId, boolean>;
+  /** Visits can be scheduled in Jobber. */
+  jobber: boolean;
   /** How the last Thumbtack sign-in ended. */
   result: string;
 }) {
@@ -302,7 +304,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
 
       {opened ? (
         <Chat
-          key={opened.id} lead={opened} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onDelete={remove}
+          key={opened.id} lead={opened} jobber={jobber} statusLabel={TABS[tabOf(opened)].label} onBack={closeChat} onUpdate={update} onDelete={remove}
           onTranslate={canTranslate ? translate : undefined}
           api={authorized ? {
             draft: drafts[opened.id] ?? '', onDraft: (text) => setDraft(opened.id, text), onLoad: loadHistory, onSend: send,

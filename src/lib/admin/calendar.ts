@@ -25,9 +25,8 @@ interface Item {
   property?: Property | null;
   visitProperty?: Property | null;
 }
-interface Property {
-  address: { street1: string | null; city: string | null; province: string | null; postalCode: string | null } | null;
-}
+interface Address { street1: string | null; city: string | null; province: string | null; postalCode: string | null }
+interface Property { address: Address | null }
 interface Page {
   scheduledItems: { nodes: Item[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
 }
@@ -54,8 +53,7 @@ fragment Place on Property { address { street1 city province postalCode } }`;
  * The address for Google: the bare ZIP code without a street. A street with neither a city nor a
  * ZIP code could be anywhere, so that is empty.
  */
-function addressOf(property: Property | null | undefined): string {
-  const a = property?.address;
+export function addressOf(a: Address | null | undefined): string {
   const [street, city, province, zip] = [a?.street1, a?.city, a?.province, a?.postalCode].map((part) => part?.trim() ?? '');
   if (!street) return zip;
   if (!city && !zip) return '';
@@ -68,7 +66,7 @@ function busyFrom(item: Item): Busy | null {
   const stop = Date.parse(item.endAt ?? '');
   // A taken time must not look free: without an end, an all-day item still covers its day.
   const end = Number.isNaN(stop) ? start + (item.allDay ? 0 : NO_END) : Math.max(start, stop);
-  const place = addressOf(item.visitProperty ?? item.property);
+  const place = addressOf((item.visitProperty ?? item.property)?.address);
   return item.allDay ? { start, end, place, allDay: true } : { start, end, place };
 }
 
@@ -86,17 +84,26 @@ export async function readBusy(from: number, to: number): Promise<Busy[]> {
   throw new JobberError('В календаре Jobber слишком много записей');
 }
 
+/** The parts of a lead's address. Thumbtack joins street, apartment, city and "state ZIP"; any may be missing. */
+export function partsOf(address: string) {
+  const zip = /\b(\d{5})(-\d{4})?$/.exec(address)?.[1] ?? '';
+  const parts = address.split(', ');
+  const isState = (part: string) => /^([A-Z]{2}|([A-Z]{2} )?\d{5}(-\d{4})?)?$/.test(part);
+  const state = /^[A-Z]{2}(?= |$)/.exec(parts.findLast(isState) ?? '')?.[0] ?? '';
+  const beforeState = parts.filter((part) => !isState(part));
+  const [first = '', ...rest] = beforeState;
+  // A street starts the address: it has a house number, or a city follows it.
+  const hasStreet = !UNIT.test(first) && (rest.some((part) => !UNIT.test(part)) || /\d/.test(first));
+  const others = hasStreet ? rest : beforeState;
+  const city = others.findLast((part) => !UNIT.test(part)) ?? '';
+  return { street: hasStreet ? first : '', apt: others.filter((part) => part !== city).join(', '), city, state, zip };
+}
+
 /** Where the customer is: `place` for driving, `zip` for the working hours. */
 export function placeOf(lead: Lead): { place: string; zip: string } {
-  const zip = /\b(\d{5})(-\d{4})?$/.exec(lead.address)?.[1] ?? '';
-  // Thumbtack's parts joined: street, apartment, city, "state ZIP". Any of them may be missing.
-  const beforeState = lead.address.split(', ').filter((part) => !/^([A-Z]{2}|([A-Z]{2} )?\d{5}(-\d{4})?)?$/.test(part));
-  const [first = '', ...rest] = beforeState;
-  const hasCity = rest.some((part) => !UNIT.test(part));
-  // A street starts the address: it has a house number, or a city follows it.
-  const street = !UNIT.test(first) && (hasCity || /\d/.test(first));
+  const { street, city, zip } = partsOf(lead.address);
   if (!street) return { place: zip, zip };
-  return { place: hasCity || zip ? lead.address : '', zip };
+  return { place: city || zip ? lead.address : '', zip };
 }
 
 /** Start times that are free for this customer. Null when the calendar isn't known. Never throws. */

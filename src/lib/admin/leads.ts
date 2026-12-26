@@ -61,6 +61,23 @@ export interface Auto {
   log: AutoEntry[];
 }
 
+/** A visit scheduled in Jobber from here. Finished once it has a `visitId`. */
+export interface Booking {
+  at: string;
+  /** The step that was started and has no answer yet. */
+  pending?: 'client' | 'property' | 'job' | 'visit';
+  clientId?: string;
+  address?: string;
+  propertyId?: string;
+  jobId?: string;
+  jobUrl?: string;
+  visitId?: string;
+  start?: string;
+  end?: string;
+  /** The confirmation to the customer. */
+  message?: 'sending' | 'sent' | 'unknown';
+}
+
 export interface Lead {
   /** Thumbtack negotiationID. */
   id: string;
@@ -95,7 +112,11 @@ export interface Lead {
   auto?: Auto;
   /** The customer booked a time slot right in the request. */
   slotBooked?: boolean;
+  booking?: Booking;
 }
+
+/** Whether a visit can still be scheduled in Jobber. */
+export const isBookable = (l: Lead) => (l.status === 'open' || l.status === 'booked') && !l.booking?.visitId;
 
 /** The status in Thumbtack's words. The customer may see it in their chat too. */
 export function thumbtackStatus(l: Lead): string {
@@ -121,7 +142,7 @@ export interface LeadData {
 export const emptyLeadData = (): LeadData => ({ leads: [], reviews: [], lastEventAt: '' });
 
 export type LeadEvent =
-  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt' | 'statusAt' | 'lostBy' | 'unsent' | 'rules' | 'descriptionRu' | 'trial' | 'auto'> }
+  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt' | 'statusAt' | 'lostBy' | 'unsent' | 'rules' | 'descriptionRu' | 'trial' | 'auto' | 'booking'> }
   | { kind: 'message'; leadId: string; name: string; message: Message }
   | { kind: 'review'; review: Review }
   | { kind: 'ignored' };
