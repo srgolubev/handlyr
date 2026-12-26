@@ -53,3 +53,13 @@ Off by default, switched on per business in the settings. Switching on requires 
 - The request is the customer's first message. Service notes are small and centred. Rare actions live in a bottom sheet (`Sheet`).
 - Photos open in a new tab: the admin's security policy doesn't load pictures from other sites.
 - Phone number detection is off on the chats page, because Safari's links broke React's start.
+
+## Reply ideas
+
+Asked for on 2026-12-26 with a screenshot of another app. They replace the single draft that used to appear in the field.
+
+- When the customer is waiting for an answer, the open chat shows up to three different replies above the field, each with its direction and a Russian translation. One request to the model chosen for replies gives all of them.
+- A tapped card goes into the field, where it can be edited. Only the owner's button sends. "Другие варианты" asks for different ones.
+- New ones come by themselves after each new customer message. Hiding them is remembered on the device; then they come only on a tap. They also can be asked for while waiting for the customer.
+- The owner's own words are never replaced: with an edited text in the field the cards don't open.
+- The same rules and checks as for a draft. Ideas aren't stored.

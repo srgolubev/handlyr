@@ -11,7 +11,9 @@ import Avatar from './Avatar';
 import BookingSheet, { type OnBook } from './BookingSheet';
 import Files from './Files';
 import { clock, dayLabel, when } from './format';
+import Ideas, { type Idea } from './Ideas';
 import Mic from './Mic';
+import { remembered } from './remembered';
 import { setTranslation, useTranslation } from './translation';
 
 const ACTIONS: Record<LeadStatus, { label: string; to: LeadStatus }[]> = {
@@ -30,6 +32,9 @@ const THEIRS = 'self-start rounded-bl-md bg-white';
 const BUBBLE = 'max-w-[85%] rounded-[20px] px-3.5 py-2 lg:max-w-[70%]';
 const WHEN = 'flex items-center gap-1.5 font-semibold text-primary-800';
 const SERVICE = 'mx-auto max-w-[90%] rounded-2xl bg-white/85 px-3.5 py-1.5 text-center text-[13px] text-neutral-600';
+
+/** Whether reply ideas come by themselves. */
+const { useValue: useIdeas, set: setIdeas } = remembered('handlyr-ideas');
 
 export interface Suggestion {
   reply: string;
@@ -71,6 +76,10 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
     onSend: (id: string, text: string) => Promise<void>;
     suggested?: Suggestion;
     onSuggest?: (id: string, wish?: string, current?: string) => Promise<void>;
+    /** Replies to choose from, and what they answer. */
+    ideas?: { to: string; list: Idea[] };
+    onIdeas: (id: string, to: string, seen: string[]) => Promise<void>;
+    onPick: (id: string, idea: Idea) => void;
     /** Businesses whose reply settings are filled in. */
     ready: Record<ProfileId, boolean>;
   };
@@ -86,6 +95,12 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
   const [error, setError] = useState('');
   const [thinking, setThinking] = useState(false);
   const [wish, setWish] = useState('');
+  /** What the AI is writing ideas for. */
+  const [ideating, setIdeating] = useState('');
+  /** The chat was read from Thumbtack, so the last message is known. */
+  const [loaded, setLoaded] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const askedFor = useRef('');
   const [untranslatable, setUntranslatable] = useState('');
   /** Where the new messages began when the chat was opened. Stays there while it's being read. */
   const [firstNew] = useState(() => {
@@ -103,6 +118,13 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
   const translate = useTranslation() && Boolean(onTranslate);
   const profile = rulesFor(l);
   const left = untranslated(l);
+  const aiReady = Boolean(api?.onSuggest && profile && api.ready[profile]);
+  const ideasOn = useIdeas();
+  /** Ideas are for one moment of the chat: a new message or other rules make them old. */
+  const moment = `${profile}:${l.messages.at(-1)?.id ?? ''}`;
+  const ideas = api?.ideas?.to === moment ? api.ideas.list : [];
+  const isIdea = ideas.some((idea) => idea.reply === api?.draft);
+  const showIdeas = aiReady && ideasOn && !wishing && (ideas.length > 0 || ideating === moment) && (choosing || !api?.draft.trim());
 
   async function run(action: () => Promise<unknown>) {
     setBusy(true);
@@ -132,16 +154,44 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
     }
   }
 
-  function suggestFirst(fresh: Lead) {
-    const by = rulesFor(fresh);
-    if (fresh.auto && !fresh.auto.stopped) return; // The AI is about to answer by itself.
-    if (api && !api.draft && needsReply(fresh) && by && api.ready[by]) suggest();
+  async function think() {
+    if (!api || ideating === moment) return;
+    askedFor.current = moment;
+    setIdeating(moment);
+    setError('');
+    try {
+      await api.onIdeas(l.id, moment, ideas.map((idea) => idea.reply));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setIdeating((now) => (now === moment ? '' : now));
+    }
+  }
+
+  function pick(idea: Idea) {
+    setChoosing(false);
+    api?.onPick(l.id, idea);
+  }
+
+  function showMore() {
+    setIdeas(true);
+    if (ideas.length) setChoosing(true);
+    else think();
   }
 
   async function open() {
     if (!api) return;
-    await run(async () => suggestFirst(await api.onLoad(l.id)));
+    await run(async () => {
+      await api.onLoad(l.id);
+      setLoaded(true);
+    });
   }
+
+  // Once for every customer's message, unless the AI is about to answer by itself.
+  const wantsIdeas = loaded && ideasOn && aiReady && !api?.draft.trim() && !ideas.length && needsReply(l) && !(l.auto && !l.auto.stopped);
+  useEffect(() => {
+    if (wantsIdeas && askedFor.current !== moment) think();
+  });
 
   // History, translations and a growing reply field all move the messages.
   // A request without messages is read from the top.
@@ -218,7 +268,6 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
   const unfinished = Boolean(l.booking) && bookable;
   const visit = l.booking?.visitId ? l.booking : null;
   const unconfirmed = !bookable && (l.status === 'open' || l.status === 'booked') ? confirmationProblem(l) : '';
-  const aiReady = Boolean(api?.onSuggest && profile && api.ready[profile]);
 
   return (
     <div ref={screen} className="chat-in fixed inset-x-0 top-[var(--chat-top,0px)] z-40 flex h-[var(--chat-h,100dvh)] min-w-0 flex-col lg:static lg:z-auto lg:h-full lg:flex-1">
@@ -358,14 +407,14 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
         <div className="mx-auto max-w-3xl px-2 py-2">
           {error && !sheet && <p role="alert" className="px-2 pb-2 text-sm text-error">{error}</p>}
           {api ? (
-            <form onSubmit={(e) => { e.preventDefault(); atEnd.current = true; run(() => api.onSend(l.id, api.draft)); }}>
+            <form onSubmit={(e) => { e.preventDefault(); atEnd.current = true; setChoosing(false); run(() => api.onSend(l.id, api.draft)); }}>
               {choose && (
                 <div className="flex flex-wrap items-center gap-2 px-2 pb-2">
                   <p className="text-sm font-semibold">По чьим правилам отвечать?</p>
                   {PROFILES.map((p) => (
                     <button
                       key={p.id} type="button" disabled={busy || thinking} aria-pressed={profile === p.id}
-                      onClick={() => run(async () => suggestFirst(await onUpdate(l.id, { rules: p.id })))}
+                      onClick={() => run(() => onUpdate(l.id, { rules: p.id }))}
                       className={profile === p.id ? `${CHIP} bg-primary-800 text-white` : CHIP}
                     >
                       {p.name}
@@ -386,6 +435,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
                 {api.draft.trim() && api.suggested?.warning && <p className="px-2 pb-2 text-sm font-medium text-error">{api.suggested.warning}</p>}
                 {api.draft.trim() && api.suggested?.noSchedule && <p className="px-2 pb-2 text-sm font-medium text-error">Расписание Jobber не загрузилось, время в ответе не проверено</p>}
               </div>
+              {showIdeas && <Ideas list={ideas} loading={ideating === moment} onPick={pick} onMore={think} onHide={() => { setChoosing(false); setIdeas(false); }} />}
               {aiReady && (wishing ? (
                 <div className="mb-2 flex items-center gap-1.5">
                   <button type="button" onClick={() => setWishing(false)} aria-label="Закрыть подсказку для ИИ" className={`${ROUND} text-neutral-600`}><Icon name="close" size={20} /></button>
@@ -401,13 +451,18 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
                   </button>
                 </div>
               ) : (
-                <button type="button" disabled={thinking} onClick={() => setWishing(true)} className={`${CHIP} mb-2`}>
-                  <Icon name="spark" size={16} />{thinking ? 'ИИ пишет…' : api.draft.trim() ? 'Изменить ответ с ИИ' : 'Написать по-русски'}
-                </button>
+                <div className="mb-2 flex flex-wrap gap-2">
+                  <button type="button" disabled={thinking} onClick={() => setWishing(true)} className={CHIP}>
+                    <Icon name={api.draft.trim() ? 'spark' : 'mic'} size={16} />{thinking ? 'ИИ пишет…' : api.draft.trim() ? 'Изменить с ИИ' : 'Написать по-русски'}
+                  </button>
+                  {!showIdeas && (!api.draft.trim() || isIdea) && (
+                    <button type="button" onClick={showMore} className={CHIP}><Icon name="spark" size={16} />Варианты</button>
+                  )}
+                </div>
               ))}
               <div className="flex items-end gap-1.5">
                 <textarea
-                  aria-label="Ответ клиенту" placeholder="Сообщение клиенту" value={api.draft} onChange={(e) => api.onDraft(e.target.value)} rows={1} maxLength={16_000}
+                  aria-label="Ответ клиенту" placeholder="Сообщение клиенту" value={api.draft} onChange={(e) => { setChoosing(false); api.onDraft(e.target.value); }} rows={1} maxLength={16_000}
                   className="field-sizing-content max-h-40 min-h-11 min-w-0 flex-1 resize-none rounded-[22px] bg-neutral-100 px-4 py-2.5 text-base leading-6 placeholder:text-neutral-600"
                 />
                 <button disabled={busy || !api.draft.trim()} aria-label="Отправить в Thumbtack" className={`${ROUND} bg-primary-700 text-white transition-transform active:scale-90 disabled:bg-neutral-200 disabled:text-neutral-600`}><Icon name="send" /></button>

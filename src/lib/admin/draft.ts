@@ -17,6 +17,12 @@ export interface Draft {
   /** What the owner should check in it. */
   warning?: string;
 }
+/** One of the replies to choose from. */
+export interface Idea extends Draft {
+  /** Where it leads, in Russian. */
+  title: string;
+}
+type Raw = { reply?: unknown; russian?: unknown; offers?: unknown };
 
 const OFFERS = { type: 'array', items: { type: 'string' }, description: 'Ids from "free_times". Empty when there are none.' };
 const SCHEMA = {
@@ -25,6 +31,18 @@ const SCHEMA = {
   required: ['reply', 'russian', 'offers'],
   additionalProperties: false,
 };
+const IDEAS_SCHEMA = {
+  type: 'object',
+  properties: {
+    ideas: {
+      type: 'array',
+      items: { ...SCHEMA, properties: { title: { type: 'string' }, ...SCHEMA.properties }, required: ['title', ...SCHEMA.required] },
+    },
+  },
+  required: ['ideas'],
+  additionalProperties: false,
+};
+const MAX_IDEAS = 3;
 const MAX_PHOTOS = 4;
 
 /** The visit scheduled from here, until it's over. Only while Jobber has it at the same time: the owner may move or cancel it there. */
@@ -66,6 +84,17 @@ const nowInNewYork = () =>
   `It is ${new Date().toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'full', timeStyle: 'short' })} in New York.`;
 const idsOf = (offers: unknown): string[] => (Array.isArray(offers) ? offers.map(String) : []);
 
+/** What the AI wrote, with the offered times put in. Null when a text is missing. */
+function finish({ reply, russian, offers }: Raw, lead: Lead, slots: Slot[] | null, visit?: BookedVisit): Draft | null {
+  if (typeof reply !== 'string' || !reply.trim() || typeof russian !== 'string') return null;
+  const ids = idsOf(offers);
+  const warning = timeFlaws({ reply, russian, offers: ids }, slots, customerWords(lead), visit).map((f) => IN_DRAFT[f]).join(' ');
+  const written = (text: string, language: 'en' | 'ru') => fillTimes(text.trim(), ids, slots ?? [], language);
+  return { reply: written(reply, 'en'), russian: written(russian, 'ru'), ...(warning && { warning }) };
+}
+
+const NO_REPLY = 'ИИ не смог написать черновик. Попробуйте ещё раз';
+
 /** `slots` are the free visit times, null when the calendar isn't known. `busy` is what the calendar has. */
 export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish: string, current: string, slots: Slot[] | null, busy: Busy[] = []): Promise<Draft> {
   const visit = bookedVisit(lead, busy);
@@ -75,14 +104,31 @@ export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish:
     wish && `<owner_wish>\n${wish}\n</owner_wish>`,
     current ? 'Rewrite the current draft.' : 'Write the next reply to this customer.',
   ].filter(Boolean).join('\n\n');
-  const { reply, russian, offers } = await askJson<Partial<Draft & { offers: string[] }>>(model, {
+  const draft = finish(await askJson<Raw>(model, {
     system: systemPrompt(rules, slots !== null, visit), schema: SCHEMA, ...(await ask(lead, task, slots, visit)),
+  }), lead, slots, visit);
+  if (!draft) throw new AiError(NO_REPLY);
+  return draft;
+}
+
+/** Up to three different replies to choose from. `seen` are the ones the owner didn't like. */
+export async function replyIdeas(lead: Lead, rules: Rules, model: AiModel, seen: string[], slots: Slot[] | null, busy: Busy[] = []): Promise<Idea[]> {
+  const visit = bookedVisit(lead, busy);
+  const task = [
+    slots && nowInNewYork(),
+    seen.length > 0 && `<already_seen>\n${JSON.stringify(seen, null, 1)}\n</already_seen>\n\nThe owner has seen these and wants different ones.`,
+    'Write the ideas for the next message to this customer.',
+  ].filter(Boolean).join('\n\n');
+  const { ideas } = await askJson<{ ideas?: (Raw & { title?: unknown })[] }>(model, {
+    system: systemPrompt(rules, slots !== null, visit, true), schema: IDEAS_SCHEMA, ...(await ask(lead, task, slots, visit)),
   });
-  if (typeof reply !== 'string' || !reply.trim() || typeof russian !== 'string') throw new AiError('ИИ не смог написать черновик. Попробуйте ещё раз');
-  const ids = idsOf(offers);
-  const warning = timeFlaws({ reply, russian, offers: ids }, slots, customerWords(lead), visit).map((f) => IN_DRAFT[f]).join(' ');
-  const written = (text: string, language: 'en' | 'ru') => fillTimes(text.trim(), ids, slots ?? [], language);
-  return { reply: written(reply, 'en'), russian: written(russian, 'ru'), ...(warning && { warning }) };
+  const list = (Array.isArray(ideas) ? ideas : []).flatMap((idea) => {
+    const draft = finish(idea ?? {}, lead, slots, visit);
+    return draft ? [{ title: typeof idea.title === 'string' ? idea.title.trim().slice(0, 40) : '', ...draft }] : [];
+  });
+  const different = list.filter((idea, i) => list.findIndex((other) => other.reply === idea.reply) === i);
+  if (!different.length) throw new AiError(NO_REPLY);
+  return different.slice(0, MAX_IDEAS);
 }
 
 /** What to do without the owner. An empty `reply` means keep silent. */

@@ -14,6 +14,7 @@ import Account from './Account';
 import Chat, { type LeadChange, type Suggestion } from './Chat';
 import Connection from './Connection';
 import { when } from './format';
+import type { Idea } from './Ideas';
 import Import from './Import';
 import LeadCard from './LeadCard';
 import { useTranslation } from './translation';
@@ -63,6 +64,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   // Kept here, so leaving a chat doesn't lose what was typed.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [suggested, setSuggested] = useState<Record<string, Suggestion | undefined>>({});
+  const [ideas, setIdeas] = useState<Record<string, { to: string; list: Idea[] }>>({});
   /** The same texts as `drafts`, for when a suggestion arrives. */
   const field = useRef<Record<string, string>>({});
   /** Counts replies per lead, so a suggestion that comes after a reply is dropped. */
@@ -234,7 +236,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     setDrafts((d) => ({ ...d, [id]: text }));
   }
 
-  /** Without a wish it only fills an empty field; with one it rewrites the text. */
+  /** Writes the owner's wish as a reply, or rewrites the text in the field by it. */
   async function suggest(id: string, wish = '', current = '') {
     const before = sent.current[id];
     const draft = await call<Suggestion>(`/api/admin/leads/${id}/draft${suffix}`, 'POST', { wish, current });
@@ -244,6 +246,16 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     if (typed?.trim() && typed !== current) return;
     setSuggested((s) => ({ ...s, [id]: draft }));
     setDraft(id, draft.reply);
+  }
+
+  async function findIdeas(id: string, to: string, seen: string[]) {
+    const { ideas: list } = await call<{ ideas: Idea[] }>(`/api/admin/leads/${id}/draft${suffix}`, 'POST', { ideas: true, seen });
+    setIdeas((all) => ({ ...all, [id]: { to, list } }));
+  }
+
+  function pick(id: string, idea: Idea) {
+    setSuggested((s) => ({ ...s, [id]: idea }));
+    setDraft(id, idea.reply);
   }
 
   async function send(id: string, text: string) {
@@ -381,6 +393,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
           api={authorized ? {
             draft: drafts[opened.id] ?? '', onDraft: (text) => setDraft(opened.id, text), onLoad: loadHistory, onSend: send,
             suggested: suggested[opened.id], onSuggest: canDraft ? suggest : undefined, ready,
+            ideas: ideas[opened.id], onIdeas: findIdeas, onPick: pick,
           } : undefined}
         />
       ) : (

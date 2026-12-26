@@ -23,11 +23,12 @@ Object.assign(process.env, {
 let runAutopilot: typeof import('./autopilot').runAutopilot;
 let tryFirstReply: typeof import('./trial').tryFirstReply;
 let draftReply: typeof import('./draft').draftReply;
+let replyIdeas: typeof import('./draft').replyIdeas;
 let sendMessage: typeof import('./thumbtackApi').sendMessage;
 before(async () => {
   ({ runAutopilot } = await import('./autopilot'));
   ({ tryFirstReply } = await import('./trial'));
-  ({ draftReply } = await import('./draft'));
+  ({ draftReply, replyIdeas } = await import('./draft'));
   ({ sendMessage } = await import('./thumbtackApi'));
 });
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -354,4 +355,27 @@ test('a draft with a flaw is kept, with a warning', async () => {
   answer = { ...PLAIN, reply: 'I can come Tuesday at 11 AM.' };
   assert.deepEqual(await draft(null), { reply: answer.reply, russian: 'Перевод' });
   assert.match(question.text, /<\/lead>\n\nWrite the next reply to this customer\.$/);
+});
+
+test('a few replies to choose from, checked one by one', async () => {
+  const slots: Slot[] = [{ start: Date.parse('2026-12-29T10:00:00-05:00'), end: Date.parse('2026-12-29T12:00:00-05:00') }];
+  const idea = (title: string, a: Answer) => ({ title, reply: a.reply, russian: a.russian, offers: a.offers });
+  const give = (ideas: unknown) => { answer = { ideas } as unknown as Answer; };
+  const ideas = (seen: string[] = []) => replyIdeas(savedLead(), emptyRules(), DEFAULT_MODEL, seen, slots);
+  give([idea('Предложить визит', OFFER), idea('Уточнить размер', PLAIN), idea('Повтор', PLAIN), idea('Пусто', { ...PLAIN, reply: ' ' }), idea('Время', { ...PLAIN, reply: 'I can come Friday at 9 AM.' }), idea('Лишний', { ...PLAIN, reply: 'Fourth' })]);
+  assert.deepEqual(await ideas(), [
+    { title: 'Предложить визит', reply: SENT, russian: SENT_RU },
+    { title: 'Уточнить размер', reply: PLAIN.reply, russian: 'Перевод' },
+    { title: 'Время', reply: 'I can come Friday at 9 AM.', russian: 'Перевод', warning: 'ИИ назвал время, которого нет среди свободных. Проверьте его.' },
+  ]);
+  assert.match(question.system, /Return "ideas": three complete messages/);
+  assert.doesNotMatch(question.system, /Return two fields/);
+  assert.match(question.system, /HONESTY:/);
+  assert.doesNotMatch(question.text, /already_seen/);
+  await ideas(['Old reply']);
+  assert.match(question.text, /<already_seen>\n\[\n "Old reply"\n\]\n<\/already_seen>/);
+  give([]);
+  await assert.rejects(ideas(), /ИИ не смог/);
+  give('nonsense');
+  await assert.rejects(ideas(), /ИИ не смог/);
 });
