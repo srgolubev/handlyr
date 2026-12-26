@@ -175,11 +175,13 @@ export async function extractBooking(lead: Lead, model: AiModel): Promise<Extrac
     const value = got?.[key];
     return [key, typeof value === 'string' ? value.trim().slice(0, LIMITS[key]) : ''];
   })) as Extracted;
+  // Both sides must have agreed, so a customer writing alone hasn't settled anything.
+  const answered = lead.messages.some((m) => m.from === 'business');
   return {
     ...said,
     phone: isUsPhone(said.phone) ? said.phone : '',
     state: /^[a-z]{2}$/i.test(said.state) ? said.state.toUpperCase() : '',
     zip: /^\d{5}(-\d{4})?$/.test(said.zip) ? said.zip : '',
-    start: (nyMoment(said.start) ?? 0) > Date.now() ? said.start : '',
+    start: answered && (nyMoment(said.start) ?? 0) > Date.now() ? said.start : '',
   };
 }

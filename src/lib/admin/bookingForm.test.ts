@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { beforeEach, mock, test } from 'node:test';
 import {
   bookingErrors, confirmation, endFrom, endOn, matchRequests, parseBooking, readForm, type BookingForm, type JobberRequest,
 } from './bookingForm';
 import { isBookable, type Booking, type Lead } from './leads';
+
+/** A Saturday noon in New York. */
+beforeEach(() => {
+  mock.timers.reset();
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-26T12:00:00-05:00') });
+});
 
 const lead = { id: '1', name: 'Alex Sample', phone: '(212) 555-0101', status: 'open', createdAt: '2026-12-26T17:00:00.000Z' } as Lead;
 const form: BookingForm = {
@@ -26,7 +32,10 @@ test('one clear request is chosen, otherwise the owner decides', () => {
   assert.equal(matchRequests(lead, [sameNameA, sameNameB]).chosen, '');
   assert.equal(matchRequests(lead, [sameNameMonthEarlier]).chosen, '');
   assert.equal(matchRequests(lead, [samePhone, { ...samePhone, id: 'phone2' }]).chosen, '');
-  assert.equal(matchRequests(lead, [sameNameA, samePhone]).chosen, samePhone.id); // a phone says more than a name
+  assert.equal(matchRequests(lead, [{ ...sameNameA, phones: samePhone.phones }]).chosen, 'a'); // matches both ways, still one
+  const mixed = matchRequests(lead, [other, samePhone, sameNameA]); // an old request by phone, a new one by name
+  assert.equal(mixed.chosen, '');
+  assert.deepEqual(mixed.list.map((r) => r.id), ['a', 'phone', 'other']);
   assert.equal(matchRequests(lead, [request('late', { name: 'Alex Sample', createdAt: '2026-12-26T18:01:00Z' })]).chosen, '');
 });
 
@@ -48,6 +57,20 @@ test('a form is read, or the answer says what is wrong', () => {
   assert.deepEqual(parseBooking({ ...form, state: ' ny ', name: ' Alex Sample ' }), { ...form, phone: '2125550101' });
   for (const v of [null, 'text', [], { ...form, name: 5 }, { ...form, name: 'x'.repeat(5000) }]) assert.equal(typeof parseBooking(v), 'string');
   assert.equal(typeof parseBooking({ ...form, title: undefined }), 'string');
+});
+
+test('a request not chosen is not the same as a new client', () => {
+  assert.equal(parseBooking({ ...form, requestId: null }), 'Выберите заявку или нового клиента.');
+  assert.deepEqual(Object.keys(bookingErrors({ ...form, requestId: null })), ['requestId']);
+  assert.equal((parseBooking({ ...form, requestId: '' }) as BookingForm).requestId, '');
+  assert.equal(readForm({ ...form, requestId: null })?.requestId, null);
+  assert.equal(readForm({ ...form, title: null }), null);
+});
+
+test('a day that has passed is refused, earlier today is not', () => {
+  const on = (date: string) => bookingErrors({ ...form, start: `${date}T09:00`, end: `${date}T10:00` });
+  assert.deepEqual(on('2026-12-25'), { start: 'Эта дата уже прошла.' });
+  assert.deepEqual(on('2026-12-26'), {});
 });
 
 test('each problem belongs to its field', () => {
@@ -73,9 +96,16 @@ test('the end follows the start', () => {
   assert.equal(endFrom('', 120), '');
   assert.equal(endOn('2026-12-31T23:00', '01:00'), '2027-01-01T01:00'); // past midnight
   assert.equal(endOn('2026-12-29T10:00', '10:00'), '2026-12-29T10:00');
+  assert.equal(endOn('2026-12-29T21:00', '09:00'), '2026-12-30T09:00'); // twelve hours at most
+  assert.equal(endOn('2026-12-29T10:00', '01:00'), '2026-12-29T01:00'); // meant 1 PM
   assert.equal(endOn('2026-12-29T10:00', ''), '');
   assert.equal(endOn('', '10:00'), '');
   assert.equal(endOn('122026-12-29T10:00', '11:00'), ''); // a year with too many digits
+});
+
+test('a start moved past an edited end is an error, not a night visit', () => {
+  const start = '2026-12-29T13:00';
+  assert.match(bookingErrors({ ...form, start, end: endOn(start, '12:00') }).end ?? '', /позже начала/);
 });
 
 test('the confirmation names the day and hour in both languages', () => {

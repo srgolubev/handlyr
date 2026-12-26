@@ -93,11 +93,18 @@ export async function checkTime(f: BookingForm): Promise<string> {
 const PLACE = ['street', 'apt', 'city', 'state', 'zip'] as const;
 type Place = Pick<BookingForm, (typeof PLACE)[number]>;
 
+const SHORT: Record<string, string> = {
+  street: 'st', avenue: 'ave', av: 'ave', road: 'rd', boulevard: 'blvd', drive: 'dr', place: 'pl', court: 'ct', lane: 'ln', parkway: 'pkwy',
+  terrace: 'ter', highway: 'hwy', square: 'sq', north: 'n', south: 's', east: 'e', west: 'w',
+};
+/** A street to compare: "5 East Example Street" and "5 E. Example St" are the same. */
+const plainStreet = (street: string) =>
+  street.toLowerCase().replace(/[.,]/g, ' ').trim().split(/\s+/).map((word) => SHORT[word] ?? word).join(' ');
+
 /** The address from the chat, completed from the lead when they don't contradict each other. */
 function mergePlaces(said: Place, known: Place): Place {
-  const house = (street: string) => street.split(/\s/)[0];
   const differ = (a: string, b: string) => a !== '' && b !== '' && a.toLowerCase() !== b.toLowerCase();
-  const other = differ(house(said.street), house(known.street)) || differ(said.city, known.city)
+  const other = differ(plainStreet(said.street), plainStreet(known.street)) || differ(said.city, known.city)
     || differ(said.state, known.state) || differ(said.zip.slice(0, 5), known.zip);
   if (other) return said;
   return Object.fromEntries(PLACE.map((key) => [key, said[key] || known[key]])) as unknown as Place;
@@ -116,17 +123,19 @@ export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingD
     readRequests(lead).catch((e) => {
       logFailure('requests not read', e);
       problems.push('Заявки Jobber не загрузились. Откройте форму ещё раз, чтобы не создать клиента повторно.');
-      return [];
+      return null;
     }),
     readSchedule(),
   ]);
-  const { list, chosen } = matchRequests(lead, requests);
+  const { list, chosen } = matchRequests(lead, requests ?? []);
+  // Without any request it's a new client. Otherwise, or when they are unknown, the owner says so.
+  const requestId = chosen || (requests?.length === 0 ? '' : null);
   const name = said.name || nameOf(lead);
   const phone = said.phone || lead.phone;
   const form: BookingForm = {
     ...said, ...mergePlaces(said, partsOf(lead.address)),
     name, phone: isUsPhone(phone) ? formatPhone(normalizePhone(phone)) : phone,
-    end: endFrom(said.start, duration), requestId: chosen, message: confirmation(firstNameOf(name), said.start).en,
+    end: endFrom(said.start, duration), requestId, message: confirmation(firstNameOf(name), said.start).en,
   };
   return { form, requests: list, warning: await checkTime(form), problems, duration };
 }

@@ -1,7 +1,7 @@
 // The form for scheduling a lead in Jobber. Shared by the chat and the API.
 import { normalizePhone } from './contacts';
 import type { Lead } from './leads';
-import { nyLocal, nyMoment } from './slots';
+import { nyDate, nyLocal, nyMoment } from './slots';
 
 export interface BookingForm {
   name: string;
@@ -16,8 +16,8 @@ export interface BookingForm {
   end: string;
   title: string;
   notes: string;
-  /** Empty means a new client. */
-  requestId: string;
+  /** Empty means a new client, null that nothing is chosen yet. */
+  requestId: string | null;
   message: string;
 }
 
@@ -29,9 +29,14 @@ export const LIMITS: Record<keyof BookingForm, number> = {
 const FIELDS = Object.keys(LIMITS) as (keyof BookingForm)[];
 
 const MINUTE = 60_000;
-const LONGEST = 24 * 60 * MINUTE;
+const DAY = 24 * 60 * MINUTE;
+/** A visit that ends on the next day is taken for a mistake when it's longer. */
+const LONGEST_NIGHT = DAY / 2;
 
 export const isUsPhone = (phone: string) => /^[2-9]\d{9}$/.test(normalizePhone(phone));
+
+/** Whether a New York date, 2026-12-29, is before today. */
+export const isPast = (date: string) => date !== '' && date < nyDate(Date.now());
 
 /** What is wrong with each field, for the owner. */
 export function bookingErrors(f: BookingForm): Partial<Record<keyof BookingForm, string>> {
@@ -44,9 +49,11 @@ export function bookingErrors(f: BookingForm): Partial<Record<keyof BookingForm,
   if (!/^\d{5}(-\d{4})?$/.test(f.zip.trim())) errors.zip = 'Укажите почтовый индекс, 5 цифр';
   const [start, end] = [nyMoment(f.start), nyMoment(f.end)];
   if (start === null) errors.start = 'Укажите дату и время начала';
+  else if (isPast(f.start.slice(0, 10))) errors.start = 'Эта дата уже прошла.';
   if (end === null) errors.end = 'Укажите время конца';
   else if (start !== null && end <= start) errors.end = 'Проверьте время: конец должен быть позже начала';
-  else if (start !== null && end - start > LONGEST) errors.end = 'Проверьте время: визит длиннее суток';
+  else if (start !== null && end - start > DAY) errors.end = 'Проверьте время: визит длиннее суток';
+  if (f.requestId === null) errors.requestId = 'Выберите заявку или нового клиента.';
   return errors;
 }
 
@@ -54,13 +61,17 @@ export function bookingErrors(f: BookingForm): Partial<Record<keyof BookingForm,
 export function readForm(v: unknown): BookingForm | null {
   if (typeof v !== 'object' || v === null) return null;
   const raw = v as Record<string, unknown>;
-  const form: Partial<BookingForm> = {};
+  const form: Record<string, string | null> = {};
   for (const key of FIELDS) {
     const value = raw[key];
+    if (key === 'requestId' && value === null) {
+      form[key] = null;
+      continue;
+    }
     if (typeof value !== 'string' || value.length > LIMITS[key]) return null;
     form[key] = value.trim();
   }
-  return form as BookingForm;
+  return form as unknown as BookingForm;
 }
 
 /** Reads a finished form. A string says what's wrong. */
@@ -87,14 +98,14 @@ export const nameOf = (lead: Lead) => (lead.name === NAMELESS ? '' : lead.name);
 const NEAR = 60 * MINUTE;
 const sameText = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase();
 
-/** The requests with the likely ones first, and the one that is clearly this lead's. */
+/** The requests with the likely ones first, and the one that is clearly this lead's: the only one that matches at all. */
 export function matchRequests(lead: Lead, all: JobberRequest[]): { list: JobberRequest[]; chosen: string } {
   const phone = normalizePhone(lead.phone);
   const name = sameText(nameOf(lead));
   const byPhone = all.filter((r) => phone && r.phones.some((p) => normalizePhone(p) === phone));
   const byName = all.filter((r) => name && sameText(r.name) === name
     && Math.abs(Date.parse(r.createdAt) - Date.parse(lead.createdAt)) <= NEAR);
-  const likely = byPhone.length ? byPhone : byName;
+  const likely = all.filter((r) => byPhone.includes(r) || byName.includes(r));
   const newest = [...all].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   return {
     list: [...newest.filter((r) => likely.includes(r)), ...newest.filter((r) => !likely.includes(r))],
@@ -108,21 +119,21 @@ export function endFrom(start: string, minutes: number): string {
   return at === null ? '' : nyLocal(at + minutes * MINUTE);
 }
 
-/** The end at this clock time: on the next day when it's earlier than the start. */
+/** The end at this clock time: past midnight when that makes a visit of reasonable length, else on the same day. */
 export function endOn(start: string, time: string): string {
   if (nyMoment(start) === null || !time) return '';
-  const [date, from] = start.split('T');
-  const day = Date.parse(`${date}T00:00:00Z`) + (time < from ? LONGEST : 0);
-  return `${new Date(day).toISOString().slice(0, 10)}T${time}`;
+  const date = start.slice(0, 10);
+  const nextDay = `${new Date(Date.parse(date) + DAY).toISOString().slice(0, 10)}T${time}`;
+  return Date.parse(`${nextDay}Z`) - Date.parse(`${start}Z`) <= LONGEST_NIGHT ? nextDay : `${date}T${time}`;
 }
 
 export const firstNameOf = (name: string) => name.trim().split(/\s+/)[0];
 
 // The time is already New York's, so it's formatted as it stands.
 const words = (locale: string, options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...options });
-const DAY = { weekday: 'long', month: 'long', day: 'numeric' } as const;
-const dayEn = words('en-US', DAY);
-const dayRu = words('ru-RU', DAY);
+const LONG_DAY = { weekday: 'long', month: 'long', day: 'numeric' } as const;
+const dayEn = words('en-US', LONG_DAY);
+const dayRu = words('ru-RU', LONG_DAY);
 const hourEn = words('en-US', { hour: 'numeric' });
 const timeEn = words('en-US', { hour: 'numeric', minute: '2-digit' });
 

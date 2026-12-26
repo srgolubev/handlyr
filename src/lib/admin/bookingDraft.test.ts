@@ -113,6 +113,8 @@ test("another address in the chat isn't mixed with the lead's", async () => {
   answer = { ...SAID, street: '7 Other St' };
   assert.equal((await draft({ ...lead, address: '5 Example St, Apt 2, Testville, NY 11201' })).form.zip, '');
   answer = { ...SAID, street: '5 Example Street', apt: '', state: 'New York', zip: 'unknown' };
+  const { apt, zip: code } = (await draft({ ...lead, address: '5 Other Ave, Apt 9, Testville, NY 11201' })).form; // the same house number
+  assert.deepEqual([apt, code], ['', '']);
   const same = (await draft({ ...lead, address: '5 Example St, Apt 2, Testville, NY 11201' })).form;
   assert.deepEqual([same.apt, same.state, same.zip], ['Apt 2', 'NY', '11201']);
 });
@@ -123,6 +125,18 @@ test('a start that is not a real future time is left out', async () => {
     const { form } = await draft();
     assert.deepEqual([form.start, form.end, form.message], ['', '', ''], String(start));
   }
+});
+
+test('a time is not agreed while the business has not written', async () => {
+  const { form } = await draft({ ...lead, messages: lead.messages.filter((m) => m.from === 'customer') });
+  assert.deepEqual([form.start, form.message], ['', '']);
+});
+
+test('without a clear request nothing is chosen, without any it is a new client', async () => {
+  requests = [[node('near', '2026-12-26T15:01:00Z')]];
+  assert.equal((await draft()).form.requestId, null);
+  requests = [[]];
+  assert.equal((await draft()).form.requestId, '');
 });
 
 test('the AI gets New York times, the phone and address, and no prices of Thumbtack', async () => {
@@ -167,7 +181,7 @@ test('when requests fail, or there are too many, the form still opens and warns'
   for (const failing of [null, Array.from({ length: 6 }, () => [node('near', '2026-12-26T15:01:00Z', '+12125550101')])]) {
     requests = failing;
     const got = await draft();
-    assert.deepEqual([got.requests, got.form.requestId, got.problems], [[], '', [problem]]);
+    assert.deepEqual([got.requests, got.form.requestId, got.problems], [[], null, [problem]]);
     assert.equal(got.form.street, '5 Example St');
   }
 });

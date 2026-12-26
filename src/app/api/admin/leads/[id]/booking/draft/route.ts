@@ -18,7 +18,8 @@ export const POST = (req: Request, { params }: Ctx) => adminRoute(req, async (en
   if (!isBookable(lead)) return bad('Эту заявку уже нельзя запланировать', 409);
   if (!(await jobberReady())) return bad('Сначала войдите в Jobber', 409);
   const body = await req.json().catch(() => null);
-  if (body?.form === undefined) return NextResponse.json(await draftBooking(lead, (await readChoice()).replies));
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return bad('Неверные данные');
+  if (body.form === undefined) return NextResponse.json(await draftBooking(lead, (await readChoice()).replies));
   const form = readForm(body.form);
   return form ? NextResponse.json({ warning: await checkTime(form) }) : bad('Неверные данные');
 });

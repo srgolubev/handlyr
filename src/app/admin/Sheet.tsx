@@ -17,7 +17,9 @@ export default function Sheet({ open, title, onClose, children }: { open: boolea
 
   return (
     <dialog
-      ref={ref} aria-label={title} onClose={onClose}
+      ref={ref} aria-label={title}
+      // The event can come late, when the sheet is open again.
+      onClose={(e) => { if (!e.currentTarget.open) onClose(); }}
       // A browser lets a page refuse to close only once in a row, so Escape doesn't reach it.
       onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onClose(); } }}
       onCancel={(e) => { if (e.cancelable) { e.preventDefault(); onClose(); } }}

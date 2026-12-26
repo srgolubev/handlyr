@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BookingDraft } from '@/lib/admin/bookingDraft';
-import { bookingErrors, confirmation, endFrom, endOn, firstNameOf, LIMITS, type BookingForm } from '@/lib/admin/bookingForm';
+import { bookingErrors, confirmation, endFrom, endOn, firstNameOf, isPast, LIMITS, type BookingForm } from '@/lib/admin/bookingForm';
 import { call } from '../api';
 import Sheet from '../Sheet';
 import { when } from './format';
@@ -11,6 +11,9 @@ const INPUT = 'mt-1 block min-h-11 w-full min-w-0 rounded-xl border bg-white px-
 const LABEL = 'block min-w-0 text-sm text-neutral-600';
 const CHECK_AFTER = 700;
 const NOT_CHECKED = 'Не удалось проверить расписание Jobber.';
+
+/** Tells apart clients with the same name. */
+const lastDigits = ([phone = '']: string[]) => phone && `…${phone.replace(/\D/g, '').slice(-4)}`;
 
 const urlOf = (leadId: string) => `/api/admin/leads/${leadId}/booking/draft`;
 
@@ -93,11 +96,7 @@ function Fields({ leadId, draft, onEdit }: { leadId: string; draft: BookingDraft
   // Null until the owner changes it: then it follows the start.
   const [ownTo, setOwnTo] = useState<string | null>(null);
   const [ownMessage, setOwnMessage] = useState<string | null>(null);
-  /** Null until it's clear which request this is. */
-  const [requestId, setRequestId] = useState(() => {
-    const chosen = draft.form.requestId;
-    return chosen || draft.requests.length === 0 ? chosen : null;
-  });
+  const [requestId, setRequestId] = useState(draft.form.requestId);
   /** Fields the owner has left. Only their errors are shown. */
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
 
@@ -107,15 +106,14 @@ function Fields({ leadId, draft, onEdit }: { leadId: string; draft: BookingDraft
   const end = ownTo === null ? usualEnd : endOn(start, ownTo);
   const { date, from, ...texts } = typed;
   const written = confirmation(firstNameOf(typed.name), start);
-  const form: BookingForm = { ...texts, start, end, requestId: requestId ?? '', message: ownMessage ?? written.en };
+  const form: BookingForm = { ...texts, start, end, requestId, message: ownMessage ?? written.en };
 
   const problems = bookingErrors(form);
   const errors: Record<string, string | false | undefined> = {
     ...problems,
-    date: !date && 'Укажите дату',
-    from: from ? date && problems.start && 'Такого времени в этот день нет' : 'Укажите время начала',
+    date: date ? isPast(date) && 'Эта дата уже прошла.' : 'Укажите дату',
+    from: from ? date && !isPast(date) && problems.start && 'Такого времени в этот день нет' : 'Укажите время начала',
     to: to ? !problems.start && problems.end : 'Укажите время конца',
-    requestId: requestId === null && 'Выберите заявку или нового клиента',
   };
 
   // The time is checked again once typing stops. An answer to an earlier version is dropped.
@@ -197,11 +195,11 @@ function Fields({ leadId, draft, onEdit }: { leadId: string; draft: BookingDraft
       <div>
         <label className={LABEL}>
           Заявка
-          <select {...field('requestId')} value={requestId ?? '?'} onChange={(e) => { onEdit(); setRequestId(e.target.value); }}>
+          <select required {...field('requestId')} value={requestId ?? '?'} onChange={(e) => { onEdit(); setRequestId(e.target.value); }}>
             {requestId === null && <option value="?" disabled>Выберите</option>}
             <option value="">Новый клиент</option>
             {draft.requests.map((r) => (
-              <option key={r.id} value={r.id}>{[r.name || 'Без имени', when(r.createdAt), r.title].filter(Boolean).join(' · ')}</option>
+              <option key={r.id} value={r.id}>{[r.name || 'Без имени', lastDigits(r.phones), when(r.createdAt), r.title].filter(Boolean).join(' · ')}</option>
             ))}
           </select>
         </label>
