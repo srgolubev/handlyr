@@ -85,3 +85,8 @@ test('one chosen time is checked against the calendar and driving only', () => {
   assert.equal(fits(slotAt('22:00'), [], S, drive), 'ok'); // outside working hours
   assert.equal(fits(slotAt('09:00'), [{ ...item('00:00', '00:00'), allDay: true }], S, drive), 'overlap');
 });
+
+test('a drive that is not a number is never enough time', () => {
+  assert.equal(fits(slotAt('10:00'), [visit], S, () => NaN), 'travel');
+  assert.equal(fits(slotAt('20:00'), [visit], S, () => NaN), 'travel');
+});

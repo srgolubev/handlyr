@@ -22,7 +22,7 @@ function nyClock(at: number): number {
 }
 
 const dateOf = (utc: number) => new Date(utc).toISOString().slice(0, 10);
-const nyDate = (at: number) => dateOf(nyClock(at));
+export const nyDate = (at: number) => dateOf(nyClock(at));
 
 /** The moment of a New York date (YYYY-MM-DD) and minutes from its midnight. */
 export function nyTime(date: string, minutes: number): number {
@@ -42,7 +42,7 @@ export function fits(slot: Slot, busy: Busy[], s: Schedule, drive: Drive): 'ok' 
   const after = timed.filter((b) => b.start >= slot.end && nyDate(b.start) === date);
   const lastEnd = Math.max(...before.map((b) => b.end));
   const nextStart = Math.min(...after.map((b) => b.start));
-  const short = (visit: Busy, way: 'from' | 'to', gap: number) => gap < (drive(visit, way) + s.parking) * MINUTE;
+  const short = (visit: Busy, way: 'from' | 'to', gap: number) => !(gap >= (drive(visit, way) + s.parking) * MINUTE); // NaN is not enough
   if (before.some((b) => b.end === lastEnd && short(b, 'from', slot.start - b.end))) return 'travel';
   if (after.some((b) => b.start === nextStart && short(b, 'to', b.start - slot.end))) return 'travel';
   return 'ok';

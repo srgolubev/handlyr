@@ -20,7 +20,7 @@ export default function PrivacyPage() {
 
       <section className="bg-white py-16 px-4 lg:py-24">
         <div className="max-w-3xl mx-auto prose prose-lg text-text-muted">
-          <p className="text-sm text-text-muted mb-8">Last updated: December 14, 2026</p>
+          <p className="text-sm text-text-muted mb-8">Last updated: December 26, 2026</p>
 
           <h2 className="font-heading font-bold text-2xl text-text-dark mt-8 mb-4">1. Information We Collect</h2>
           <p>
@@ -68,6 +68,7 @@ export default function PrivacyPage() {
             <li>Jobber: request forms, scheduling, estimates and invoices</li>
             <li>Thumbtack, Yelp and Google: messages and reviews on those platforms</li>
             <li>AI and messaging software: help with replies</li>
+            <li>Google Maps Platform: driving time to your address or ZIP code</li>
             <li>Google Analytics and Google Ads: website statistics and advertising measurement</li>
             <li>Hosting, email and payment providers</li>
           </ul>

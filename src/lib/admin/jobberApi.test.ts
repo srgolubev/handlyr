@@ -111,8 +111,14 @@ test('invalid_grant signs out, wrong keys keep the tokens', async () => {
   assert.equal((await caught(jobber('query { a }'))).status, 401);
   assert.equal(stored().refresh, 'first');
 
+  token = () => json({ error: 'invalid_grant_type' }, 400); // another code, not a lost grant
+  assert.equal((await caught(jobber('query { a }'))).oauthError, 'invalid_grant_type');
+  assert.equal(stored().refresh, 'first');
+
   token = () => json({ error: 'invalid_grant' }, 400);
-  await assert.rejects(jobber('query { a }'), /Доступ к Jobber закончился\. Войдите в Jobber заново/);
+  const lost = await caught(jobber('query { a }'));
+  assert.equal(lost.message, 'Доступ к Jobber закончился. Войдите в Jobber заново');
+  assert.equal(lost.oauthError, 'invalid_grant');
   assert.equal(await jobberReady(), false);
 });
 
@@ -160,4 +166,17 @@ test('the timeout covers a slow refresh, which still saves the new token', async
   assert.equal(apiRequests.length, 0);
   await later(null, 150);
   assert.equal(stored().refresh, 'second');
+});
+
+test('timeouts and failed refreshes are logged the same way', async () => {
+  const lines = () => log.mock.calls.map((c) => c.arguments);
+  api = (init) => new Promise((_, reject) => {
+    const alive = setTimeout(() => {}, 5000);
+    init.signal!.addEventListener('abort', () => { clearTimeout(alive); reject(init.signal!.reason); });
+  });
+  await caught(jobber('query Slow { a }', {}, 20));
+  store('old-access', -1);
+  token = () => json({ error: 'invalid_client', error_description: 'private detail' }, 401);
+  await caught(jobber('query Visits { a }'));
+  assert.deepEqual(lines(), [['Jobber API Slow: 0'], ['Jobber API Visits: 401']]);
 });

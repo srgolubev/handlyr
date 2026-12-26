@@ -28,7 +28,7 @@ export const jobberReady = async () => hasKeys() && (await file.read()).refresh 
 
 /** The message is for the owner, in Russian. `status` is Jobber's answer, 0 when there was none. */
 export class JobberError extends Error {
-  constructor(message: string, readonly status = 0) {
+  constructor(message: string, readonly status = 0, readonly oauthError = '') {
     super(message);
   }
 }
@@ -89,7 +89,6 @@ async function send(url: string, init: RequestInit): Promise<Response> {
   }
 }
 
-/** `invalid_grant` in the message means the grant itself is gone, not just this attempt. */
 async function requestTokens(form: Record<string, string>): Promise<Tokens> {
   const res = await send(`${AUTH}/token`, {
     method: 'POST',
@@ -99,7 +98,8 @@ async function requestTokens(form: Record<string, string>): Promise<Tokens> {
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || typeof body.access_token !== 'string') {
-    throw new JobberError(`Jobber не выдал доступ (${String(body.error ?? res.status).slice(0, 60)})`, res.status);
+    const code = typeof body.error === 'string' ? body.error : '';
+    throw new JobberError(`Jobber не выдал доступ (${String(body.error ?? res.status).slice(0, 60)})`, res.status, code);
   }
   return {
     access: body.access_token,
@@ -120,9 +120,10 @@ function accessToken(stale = ''): Promise<string> {
       return next.access;
     } catch (e) {
       // Anything else, such as wrong keys, leaves tokens that may still be good.
-      if (e instanceof JobberError && e.message.includes('invalid_grant')) {
+      // `invalid_grant` means the grant itself is gone, not just this attempt.
+      if (e instanceof JobberError && e.oauthError === 'invalid_grant') {
         await file.write(noTokens());
-        throw new JobberError('Доступ к Jobber закончился. Войдите в Jobber заново', e.status);
+        throw new JobberError('Доступ к Jobber закончился. Войдите в Jobber заново', e.status, e.oauthError);
       }
       throw e;
     }
@@ -148,6 +149,17 @@ interface Answer {
 
 /** Runs a query or mutation. `timeout` covers the whole call, sign-in refresh included. */
 export async function jobber<T>(query: string, variables: object = {}, timeout = 15_000): Promise<T> {
+  try {
+    return await call<T>(query, variables, timeout);
+  } catch (e) {
+    const operation = /^\s*(query|mutation)\b\s*(\w*)/.exec(query);
+    const status = e instanceof JobberError ? e.status : 0;
+    console.error(`Jobber API ${operation?.[2] || operation?.[1] || 'query'}: ${status}`);
+    throw e;
+  }
+}
+
+async function call<T>(query: string, variables: object, timeout: number): Promise<T> {
   const signal = AbortSignal.timeout(timeout);
   const request = (token: string) => send(API, {
     method: 'POST',
@@ -165,9 +177,7 @@ export async function jobber<T>(query: string, variables: object = {}, timeout =
   const answer: Answer | null = await res.json().catch(() => null);
   if (signal.aborted) throw silent();
 
-  const operation = /^\s*(query|mutation)\b\s*(\w*)/.exec(query);
   const fail = (message: string, status = res.status): never => {
-    console.error(`Jobber API ${operation?.[2] || operation?.[1] || 'query'}: ${status}`);
     throw new JobberError(message, status);
   };
   const busy = 'Jobber просит подождать. Попробуйте через минуту';
