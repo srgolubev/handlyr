@@ -1,6 +1,6 @@
 import 'server-only';
 import { checkTime } from './bookingDraft';
-import { firstNameOf, fixedFields, foreignPhones, isFixed, isLikely, isPast, isSameChoice, splitContact, type BookingForm, type Said } from './bookingForm';
+import { firstNameOf, fixedFields, foreignPhones, hoursOf, isFixed, isLikely, isPast, isSameChoice, LABOR, splitContact, type BookingForm, type Said } from './bookingForm';
 import { normalizePhone } from './contacts';
 import { reread } from './conversation';
 import { JobberError, jobber } from './jobberApi';
@@ -338,9 +338,11 @@ async function run(id: string, form: BookingForm, seen: string, read: string, sa
   const mayHaveVisit = Boolean(known.jobId);
   if (!known.jobId) {
     letSettle('job');
+    const quantity = hoursOf(form.hours);
     await step<{ jobCreate?: { job?: Job | null } }>('job', CREATE_JOB, {
       input: {
         propertyId: known.propertyId, requestId: form.requestId || undefined, ...texts,
+        lineItems: quantity ? [{ ...LABOR, category: 'SERVICE', quantity, saveToProductsAndServices: false }] : undefined,
         invoicing: { invoicingType: 'FIXED_PRICE', invoicingSchedule: 'ON_COMPLETION' }, scheduling: { createVisits: false, notifyTeam: false },
       },
     }, (data) => (data.jobCreate?.job ? jobIds(data.jobCreate.job) : undefined));

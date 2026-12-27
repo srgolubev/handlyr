@@ -79,7 +79,8 @@ Never guess, except for "minutes". A field that nobody stated is an empty string
 - start: when the visit begins, in New York time, as YYYY-MM-DDTHH:MM. Fill it only when both sides settled on one day and one hour, or the customer accepted a time the business offered. A time only one side named, a choice still open, or a part of a day such as "Tuesday morning" is an empty string. "requested_times" are only the customer's wishes until the business accepts one. "Today", "tomorrow" or "Tuesday" count from the day that message was sent.
 - title: a few words in English naming the job, such as "Mount a TV".
 - notes: in English, what the business needs to know to do the job: tasks, sizes, materials, access, parking. Include a price only if it is stated in the conversation, exactly as stated there. Leave out the phone, address and time.
-- minutes: your rough estimate of how long one handyman needs for the described work on site, as a whole number of minutes. 0 when the work is unclear.`;
+- minutes: your rough estimate of how long one handyman needs for the described work on site, as a whole number of minutes. 0 when the work is unclear.
+- hours: how many hours of work the business and the customer talked about paying for, as a number such as 3 or 1.5. The latest number the business named or accepted counts. When only a total was named at the hourly rate, divide it by the rate: $207 at $69 per hour is 3. When only a minimum was named, such as "2-hour minimum", it is that minimum. Hours in the questionnaire are only the customer's guess. 0 when no hours were named or a flat price was agreed.`;
 
 const SECTIONS: [keyof Rules, string][] = [
   ['how', 'HOW TO REPLY'],

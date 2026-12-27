@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom';
 import type { Booked } from '@/lib/admin/booking';
 import type { BookingDraft } from '@/lib/admin/bookingDraft';
 import {
-  addressNote, bookingErrors, confirmation, endFrom, endOn, fixedFields, followVisit, hasToPick, isFixed, isPast, LIMITS, mayHavePassed,
+  addressNote, bookingErrors, confirmation, endFrom, endOn, fixedFields, followVisit, hasToPick, hoursOf, isFixed, isPast, LABOR, LIMITS, mayHavePassed,
   parseBooking, refill, replacesRelay, saidWith, typedFields, type About, type BookingForm, type Choice, type JobberClient, type Said,
 } from '@/lib/admin/bookingForm';
 import { isBookable, lastFromCustomer, type Lead } from '@/lib/admin/leads';
@@ -135,8 +135,8 @@ interface FieldsProps extends Omit<Inside, 'onBook'> {
 
 function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
   const [typed, setTyped] = useState<Typed>(() => {
-    const { name, phone, street, apt, city, state, zip, start, title, notes } = draft.form;
-    return { name, phone, street, apt, city, state, zip, title, notes, date: start.slice(0, 10), from: start.slice(11) };
+    const { name, phone, street, apt, city, state, zip, start, title, hours, notes } = draft.form;
+    return { name, phone, street, apt, city, state, zip, title, hours, notes, date: start.slice(0, 10), from: start.slice(11) };
   });
   // Null until the owner changes it: then it follows the start.
   const [ownTo, setOwnTo] = useState(() => {
@@ -176,6 +176,7 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
   if (own?.text.trim() && followed?.changed && !problems.start) {
     problems.message = `${CHANGED[followed.changed]}. Проверьте сообщение клиенту.`;
   }
+  const hours = hoursOf(typed.hours);
   const tooLate = isPast(date) && !mayHavePassed(start, lead.booking);
   const errors: Record<string, string | false | undefined> = {
     ...problems,
@@ -352,6 +353,14 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
           </p>
         </fieldset>
         <div><label className={LABEL}>Работа<input {...text('title')} /></label></div>
+        <div>
+          <label className={LABEL}>Часы работы<input inputMode="decimal" {...text('hours', 'booking-hours-hint')} /></label>
+          {error('hours')}
+          <p id="booking-hours-hint" role="status" className="mt-1 text-sm text-neutral-600">
+            {hours ? `В Jobber добавлю ${LABOR.name}: ${hours} × $${LABOR.unitPrice} = $${(hours * LABOR.unitPrice).toFixed(2).replace('.00', '')}.`
+              : hours === 0 && (isStill('hours') ? 'Строки услуги нет.' : 'Без часов строка услуги в Jobber не добавится.')}
+          </p>
+        </div>
         <div><label className={LABEL}>Заметки<textarea rows={3} {...text('notes')} /></label></div>
         <div>
           <label className={LABEL}>

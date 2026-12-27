@@ -11,6 +11,8 @@ export interface BookingForm extends Place {
   start: string;
   end: string;
   title: string;
+  /** How many hours of labor to charge, empty for no line in the job. Missing in forms saved before it was added. */
+  hours: string;
   notes: string;
   /** Empty means a new client, null that nothing is chosen yet. */
   requestId: string | null;
@@ -22,12 +24,12 @@ export interface BookingForm extends Place {
 /** The longest text of each field. */
 export const LIMITS: Record<keyof BookingForm, number> = {
   name: 200, phone: 40, street: 300, apt: 300, city: 300, state: 40, zip: 10, start: 16, end: 16,
-  title: 200, notes: 5000, requestId: 200, clientId: 200, message: 16_000,
+  title: 200, hours: 5, notes: 5000, requestId: 200, clientId: 200, message: 16_000,
 };
 const FIELDS = Object.keys(LIMITS) as (keyof BookingForm)[];
 
 /** What a job is made of. */
-export const FIXED = ['name', 'phone', 'street', 'apt', 'city', 'state', 'zip', 'title', 'requestId', 'clientId'] as const;
+export const FIXED = ['name', 'phone', 'street', 'apt', 'city', 'state', 'zip', 'title', 'hours', 'requestId', 'clientId'] as const;
 /** Whether the job exists, or may exist. Then only the time, notes and message can still change. */
 export const isFixed = (b?: Booking) => Boolean(b && (b.jobId || b.pending === 'job'));
 
@@ -47,6 +49,20 @@ export function fixedFields(b: Booking | undefined, choice: Choice): readonly (k
 
 /** Whether this is the time of a visit that exists, or may exist. Its day may have passed. */
 export const mayHavePassed = (start: string, b?: Booking) => Boolean(b && (b.visitId || b.pending === 'visit') && b.form?.start === start);
+
+/** The line of a job, as it stands in Jobber's list of services. */
+export const LABOR = {
+  name: 'General Handyman Labor', unitPrice: 69, taxable: true,
+  description: 'Hourly labor charge for general handyman services including minor repairs, installations, and maintenance tasks.',
+};
+const MOST_HOURS = 24;
+/** Hours as a number, 0 when there are none, null when that isn't an amount of work. */
+export function hoursOf(text: string): number | null {
+  const plain = text.trim().replace(',', '.');
+  if (!plain) return 0;
+  const hours = /^\d*\.?\d+$/.test(plain) ? Number(plain) : 0;
+  return hours > 0 && hours <= MOST_HOURS ? hours : null;
+}
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -73,6 +89,7 @@ export function bookingErrors(f: BookingForm, saved?: Booking): Partial<Record<k
   if (end === null) errors.end = 'Укажите время конца';
   else if (start !== null && end <= start) errors.end = 'Проверьте время: конец должен быть позже начала';
   else if (start !== null && end - start > DAY) errors.end = 'Проверьте время: визит длиннее суток';
+  if (hoursOf(f.hours) === null) errors.hours = `Укажите число часов, не больше ${MOST_HOURS}`;
   if (f.requestId === null) errors.requestId = 'Выберите заявку или нового клиента.';
   return errors;
 }
@@ -88,7 +105,7 @@ export function readForm(v: unknown): BookingForm | null {
       form[key] = null;
       continue;
     }
-    if (key === 'clientId' && value === undefined) {
+    if ((key === 'clientId' || key === 'hours') && value === undefined) {
       form[key] = '';
       continue;
     }

@@ -12,6 +12,7 @@ import { JobberError, jobber } from './jobberApi';
 import type { Lead } from './leads';
 import { readLeads } from './leadStore';
 import { fillPlace, placeFromJobber, samePlace, sameText, tidyPlace, type JobberAddress, type Place } from './place';
+import { rulesFor } from './rules';
 import { readSchedule } from './scheduleStore';
 import { fits, inHours, nyDate, nyMoment, nyTime } from './slots';
 import { drivesFor } from './travel';
@@ -133,7 +134,7 @@ export async function checkTime(f: BookingForm): Promise<string> {
   return found.filter(Boolean).join(' ');
 }
 
-const NOTHING: Extracted = { name: '', phone: '', street: '', apt: '', city: '', state: '', zip: '', start: '', title: '', notes: '', minutes: 0 };
+const NOTHING: Extracted = { name: '', phone: '', street: '', apt: '', city: '', state: '', zip: '', start: '', title: '', notes: '', hours: '', minutes: 0 };
 const placeOf = ({ street, apt, city, state, zip }: Place): Place => ({ street, apt, city, state, zip });
 
 /** The form for a lead. An unfinished booking opens as it was saved. */
@@ -171,7 +172,7 @@ export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingD
   if (saved) {
     // Before it was kept what the chat said, Thumbtack's number was filled in when there was no other.
     const isRelay = !lead.booking?.said && normalizePhone(saved.phone) === normalizePhone(lead.phone) && !fixedFields(lead.booking, saved).includes('phone');
-    const form = { ...saved, clientId: saved.clientId ?? '', phone: isRelay ? '' : formatPhone(saved.phone) };
+    const form = { ...saved, clientId: saved.clientId ?? '', hours: saved.hours ?? '', phone: isRelay ? '' : formatPhone(saved.phone) };
     // A visit that is in the calendar, or may be, would overlap with itself.
     const warning = lead.booking?.visitId || lead.booking?.pending === 'visit' ? '' : await checkTime(form);
     const length = ((nyMoment(form.end) ?? 0) - (nyMoment(form.start) ?? 0)) / 60_000;
@@ -195,7 +196,9 @@ export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingD
   const duration = got.minutes || schedule.duration;
   const contact = fillFrom(said, requested ?? client);
   const form: BookingForm = {
-    name, start: got.start, title: got.title, notes: got.notes, ...contact, ...choice,
+    name, start: got.start, title: got.title, notes: got.notes,
+    // The line is a handyman's work.
+    hours: rulesFor(lead) === 'computer' ? '' : got.hours, ...contact, ...choice,
     end: endFrom(got.start, duration), message: confirmation({ ...contact, start: got.start }).en,
   };
   return {

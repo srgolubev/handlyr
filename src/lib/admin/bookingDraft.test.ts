@@ -28,8 +28,8 @@ const lead: Lead = {
   times: [{ start: '2026-12-30T15:00:00.000Z', end: '' }], attachments: [], estimate: '$999', leadPrice: '$7', createdAt: '2026-12-26T15:00:00.000Z', status: 'open', answeredAt: '',
   messages: [message('business', 'Tuesday at 10 AM? Or call (212) 555-0166'), message('customer', "Yes. It's 5 Example St, apt 2. Late night note", '2026-12-26T03:30:00.000Z')],
 };
-const NOTHING = { name: '', phone: '', street: '', apt: '', city: '', state: '', zip: '', start: '', title: '', notes: '', minutes: 0 };
-const SAID = { ...NOTHING, street: '5 Example St', apt: '2', start: '2026-12-29T10:00', title: 'Install two shelves', notes: 'Agreed on $85' };
+const NOTHING = { name: '', phone: '', street: '', apt: '', city: '', state: '', zip: '', start: '', title: '', notes: '', minutes: 0, hours: 0 };
+const SAID = { ...NOTHING, street: '5 Example St', apt: '2', start: '2026-12-29T10:00', title: 'Install two shelves', notes: 'Agreed on $85', hours: 3 };
 
 let answer: object;
 let visits: object[] | null;
@@ -99,7 +99,7 @@ test('the form is filled from the chat, the rest from the lead', async () => {
   const { form, warning, problems, duration } = await draft();
   assert.deepEqual(form, {
     name: 'Alex Sample', phone: '', street: '5 Example St', apt: '2', city: 'Testville', state: 'NY', zip: '11201',
-    start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Install two shelves', notes: 'Agreed on $85', requestId: '', clientId: '',
+    start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Install two shelves', hours: '3', notes: 'Agreed on $85', requestId: '', clientId: '',
     message: 'Your appointment is confirmed.\n\nDate: Tuesday, December 29\nTime: 10 AM\nAddress: 5 Example St, 2, Testville, NY 11201',
   });
   assert.deepEqual([warning, problems, duration], ['', [], 120]);
@@ -110,7 +110,7 @@ test('what nobody said stays empty', async () => {
   const { form } = await draft({ ...lead, name: 'Без имени', phone: '', address: '', category: '' });
   const { minutes: none, ...empty } = NOTHING;
   assert.equal(none, 0);
-  assert.deepEqual(form, { ...empty, end: '', requestId: '', clientId: '', message: '' });
+  assert.deepEqual(form, { ...empty, hours: '', end: '', requestId: '', clientId: '', message: '' });
   assert.ok(!queries.some((q) => q.query.includes('searchTerm'))); // there is no name to look for
 });
 
@@ -211,7 +211,7 @@ test('when requests fail, or there are too many, the form still opens and warns'
   }
 });
 
-const form = { ...NOTHING, street: '5 Example St', city: 'Testville', state: 'NY', zip: '11201', start: '2026-12-29T10:00', end: '2026-12-29T12:00', requestId: '', clientId: '', message: '' } as BookingForm;
+const form = { ...NOTHING, hours: '', street: '5 Example St', city: 'Testville', state: 'NY', zip: '11201', start: '2026-12-29T10:00', end: '2026-12-29T12:00', requestId: '', clientId: '', message: '' } as BookingForm;
 
 test('a time is checked against the calendar and the drive from the exact address', async () => {
   visits = [visit('11:30', '13:00')];
@@ -287,6 +287,14 @@ test('the length of the visit is estimated, within reason', async () => {
     assert.equal(Date.parse(`${f.end}Z`) - Date.parse(`${f.start}Z`), length * 60_000);
   }
   assert.match(question!.system, /minutes: /);
+});
+
+test('the hours are the ones from the chat, only for the handyman', async () => {
+  const hours = async (said: unknown, l = lead) => { answer = { ...SAID, hours: said }; return (await draft(l)).form.hours; };
+  for (const [said, is] of [[2, '2'], [1.5, '1.5'], ['3', '3'], [1.6, '1.5'], [0, ''], [-1, ''], [40, ''], ['many', ''], [null, '']] as const) assert.equal(await hours(said), is, String(said));
+  assert.equal(await hours(2, { ...lead, business: 'Computer Solutions' }), '');
+  assert.equal(await hours(2, { ...lead, messages: lead.messages.filter((m) => m.from === 'customer') }), '');
+  assert.match(question!.system, /hours: /);
 });
 
 test('the only client with the full name is chosen, and gives the address and phone', async () => {

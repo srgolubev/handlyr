@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 import {
-  addressNote, bookingErrors, foreignPhones, confirmation, endFrom, endOn, fillFrom, fixedFields, followVisit, hasToPick, matchRequests, parseBooking, readForm, readSaid, refill, replacesRelay, saidWith, splitContact, typedFields,
+  addressNote, bookingErrors, foreignPhones, confirmation, endFrom, endOn, fillFrom, fixedFields, followVisit, hasToPick, hoursOf, matchRequests, parseBooking, readForm, readSaid, refill, replacesRelay, saidWith, splitContact, typedFields,
   type BookingForm, type Card, type Choice, type Contact, type JobberRequest, type Said,
 } from './bookingForm';
 import { isBookable, type Booking, type Lead } from './leads';
@@ -15,7 +15,7 @@ beforeEach(() => {
 const lead = { id: '1', name: 'Alex Sample', phone: '(212) 555-0101', status: 'open', createdAt: '2026-12-26T17:00:00.000Z' } as Lead;
 const form: BookingForm = {
   name: 'Alex Sample', phone: '(212) 555-0101', street: '5 Example St', apt: '', city: 'Testville', state: 'NY', zip: '11201',
-  start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Shelves', notes: '', requestId: '', clientId: '', message: '',
+  start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Shelves', hours: '', notes: '', requestId: '', clientId: '', message: '',
 };
 const request = (id: string, extra: Partial<JobberRequest> = {}): JobberRequest =>
   ({ id, clientId: `client-${id}`, name: 'Robin Other', phones: [], title: 'Request', createdAt: '2026-12-26T17:05:00Z', own: [], places: [], more: false, ...extra });
@@ -58,6 +58,15 @@ test('a form is read, or the answer says what is wrong', () => {
   assert.deepEqual(parseBooking({ ...form, state: ' ny ', name: ' Alex Sample ' }), { ...form, phone: '2125550101' });
   for (const v of [null, 'text', [], { ...form, name: 5 }, { ...form, name: 'x'.repeat(5000) }]) assert.equal(typeof parseBooking(v), 'string');
   assert.equal(typeof parseBooking({ ...form, title: undefined }), 'string');
+});
+
+test('hours are a number, or nothing', () => {
+  for (const [text, hours] of [['', 0], ['3', 3], ['1.5', 1.5], ['1,5', 1.5], [' 2 ', 2], ['0', null], ['-1', null], ['25', null], ['two', null], ['1e1', null]] as const) {
+    assert.equal(hoursOf(text), hours, text);
+    assert.equal('hours' in bookingErrors({ ...form, hours: text }), hours === null, text);
+  }
+  const { hours, ...before } = form;
+  assert.equal(readForm(before)?.hours, hours); // a page opened before the field was added
 });
 
 test('a request not chosen is not the same as a new client', () => {

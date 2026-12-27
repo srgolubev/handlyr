@@ -2,7 +2,7 @@ import 'server-only';
 import { askJson } from './ai';
 import { AiError, type Part } from './aiError';
 import type { AiModel } from './aiModels';
-import { isUsPhone, LIMITS, nameOf, splitContact, type BookingForm } from './bookingForm';
+import { hoursOf, isUsPhone, LIMITS, nameOf, splitContact, type BookingForm } from './bookingForm';
 import { normalizePhone } from './contacts';
 import { autoPrompt, BOOKING_PROMPT, systemPrompt } from './draftRules';
 import { isPhoto, type Lead } from './leads';
@@ -196,12 +196,12 @@ export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: key
 
 const EXTRACTED = ['name', 'phone', 'street', 'apt', 'city', 'state', 'zip', 'start', 'title', 'notes'] as const;
 /** `minutes` is a guess at the length of the visit, 0 when the work doesn't tell. */
-export type Extracted = Pick<BookingForm, (typeof EXTRACTED)[number]> & { minutes: number };
+export type Extracted = Pick<BookingForm, (typeof EXTRACTED)[number] | 'hours'> & { minutes: number };
 
 const BOOKING = {
   type: 'object',
-  properties: { ...Object.fromEntries(EXTRACTED.map((key) => [key, { type: 'string' }])), minutes: { type: 'integer' } },
-  required: [...EXTRACTED, 'minutes'],
+  properties: { ...Object.fromEntries(EXTRACTED.map((key) => [key, { type: 'string' }])), minutes: { type: 'integer' }, hours: { type: 'number' } },
+  required: [...EXTRACTED, 'minutes', 'hours'],
   additionalProperties: false,
 };
 
@@ -241,7 +241,7 @@ export async function extractBooking(lead: Lead, model: AiModel): Promise<Extrac
   const said = Object.fromEntries(EXTRACTED.map((key) => {
     const value = got?.[key];
     return [key, typeof value === 'string' ? value.trim().slice(0, LIMITS[key]) : ''];
-  })) as Omit<Extracted, 'minutes'>;
+  })) as Omit<Extracted, 'minutes' | 'hours'>;
   // Both sides must have agreed, so a customer writing alone hasn't settled anything.
   const answered = lead.messages.some((m) => m.from === 'business');
   return {
@@ -251,5 +251,7 @@ export async function extractBooking(lead: Lead, model: AiModel): Promise<Extrac
     zip: /^\d{5}(-\d{4})?$/.test(said.zip) ? said.zip : '',
     start: answered && (nyMoment(said.start) ?? 0) > Date.now() ? said.start : '',
     minutes: visitMinutes(got?.minutes),
+    // Without a word from the business nothing was agreed.
+    hours: answered ? String(hoursOf(String((Math.round(Number(got?.hours) * 4) / 4) || '')) || '') : '',
   };
 }
