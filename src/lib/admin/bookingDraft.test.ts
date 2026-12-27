@@ -205,7 +205,8 @@ test('requests of the week around the lead are read from every page', async () =
   });
   const asked = queries.filter((q) => q.query.includes('requests('));
   assert.equal(asked.length, 2);
-  assert.match(asked[0].query, /2026-12-19T15:00:00.000Z/);
+  // Both ends: for a lead of last spring everything since then would be too much.
+  assert.match(asked[0].query, /createdAt: \{ after: "2026-12-19T15:00:00.000Z", before: "2027-01-02T15:00:00.000Z" \}/);
 });
 
 test('when requests fail, or there are too many, the form still opens and warns', async () => {

@@ -67,8 +67,8 @@ interface Page {
 const card = (addresses: number) => `id name phones { number normalizedPhoneNumber }
       clientProperties(first: ${addresses}) { nodes { address { street1 street2 city province postalCode } } pageInfo { hasNextPage } }`;
 
-const query = (from: number) => `query ReadRequests($after: String) {
-  requests(first: 50, after: $after, filter: { createdAt: { after: "${new Date(from).toISOString()}" } }) {
+const query = (from: number, to: number) => `query ReadRequests($after: String) {
+  requests(first: 50, after: $after, filter: { createdAt: { after: "${new Date(from).toISOString()}", before: "${new Date(to).toISOString()}" } }) {
     nodes { id title createdAt client { ${card(10)} } }
     pageInfo { hasNextPage endCursor }
   }
@@ -95,7 +95,7 @@ async function readRequests(lead: Lead, thumbtack: Set<string>): Promise<JobberR
   const found: JobberRequest[] = [];
   let after: string | null = null;
   for (let page = 0; page < MAX_PAGES; page++) {
-    const { requests }: Page = await jobber<Page>(query(created - AROUND), { after }, Math.max(0, deadline - Date.now()));
+    const { requests }: Page = await jobber<Page>(query(created - AROUND, created + AROUND), { after }, Math.max(0, deadline - Date.now()));
     for (const { id, title, createdAt, client } of requests.nodes) {
       const away = Math.abs(Date.parse(createdAt) - created);
       if (!client || !(away <= AROUND)) continue;
