@@ -45,7 +45,7 @@ const NEWS_LATE = 'Визит записан, но клиент написал �
 const otherTime = (words: string) => `В сообщении клиенту другое время: «${words}».`;
 const SEVERAL = 'В Jobber несколько подходящих записей. Проверьте там, прежде чем продолжать.';
 const LOST = 'Не знаю, дошло ли подтверждение. Проверьте чат Thumbtack.';
-const TEXT = "Hi Alex, you're confirmed for Tuesday, December 29 at 10 AM. See you then!";
+const TEXT = 'Your appointment is confirmed.\n\nDate: Tuesday, December 29\nTime: 10 AM\nAddress: 5 Example St, 2, Testville, NY 11201\nPhone: (212) 555-0142';
 
 const form: BookingForm = {
   name: 'Alex Sample', phone: '2125550142', street: '5 Example St', apt: '2', city: 'Testville', state: 'NY', zip: '11201',
@@ -792,9 +792,10 @@ test('a message that names another day or time is refused before anything is cre
   assert.equal((await again({ message: 'All set, thank you!' })).problem, undefined);
 });
 
-test('the untouched confirmation of a customer called Sun is sent', async () => {
-  const message = confirmation('Sun', form.start).en;
-  assert.equal((await book('1', { ...newClient, name: 'Sun Sample', message })).problem, undefined);
+test('an address that reads like a day or an hour is not another time', async () => {
+  const place = { street: '5 March 3 St', apt: '9 PM' };
+  const message = confirmation({ ...newClient, ...place }).en;
+  assert.equal((await book('1', { ...newClient, ...place, message })).problem, undefined);
   assert.deepEqual(texts, [message]);
 });
 

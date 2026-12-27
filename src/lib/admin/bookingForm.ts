@@ -252,25 +252,73 @@ const dayRu = words('ru-RU', LONG_DAY);
 const hourEn = words('en-US', { hour: 'numeric' });
 const timeEn = words('en-US', { hour: 'numeric', minute: '2-digit' });
 
-export interface About { name: string; start: string }
+/** What the confirmation is made of. */
+export type About = Pick<BookingForm, 'start' | 'phone' | keyof Place>;
 
-/**
- * A message the owner edited, for a new first name or start: the generated sentence in it is replaced.
- * Null when that sentence is gone, so the owner has to look at the text.
- */
-export function followVisit(text: string, was: About, is: About): string | null {
-  if (was.name === is.name && was.start === is.start) return text;
-  const [before, after] = [was, is].map((v) => confirmation(v.name, v.start).en.replace('. See you then!', ''));
-  return before && after && text.includes(before) ? text.replaceAll(before, () => after) : null;
+type Line = 'date' | 'time' | 'address' | 'phone';
+const LABELS: Record<Line, { en: string; ru: string }> = {
+  date: { en: 'Date', ru: 'Дата' }, time: { en: 'Time', ru: 'Время' }, address: { en: 'Address', ru: 'Адрес' }, phone: { en: 'Phone', ru: 'Телефон' },
+};
+const LINES = Object.keys(LABELS) as Line[];
+
+function addressLine(about: About): string {
+  const [street, apt, city, state, zip] = [about.street, about.apt, about.city, about.state.toUpperCase(), about.zip].map((v) => v.trim());
+  return [street, apt, city, [state, zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+}
+
+/** The value of each line, empty when it's left out. */
+function valuesOf(about: About, language: 'en' | 'ru'): Record<Line, string> {
+  const at = Date.parse(`${about.start}:00Z`);
+  const time = (about.start.endsWith(':00') ? hourEn : timeEn).format(at).replace(/\s/g, ' ');
+  return {
+    date: (language === 'en' ? dayEn : dayRu).format(at),
+    time: language === 'en' ? time : about.start.slice(11),
+    address: about.street.trim() && addressLine(about),
+    phone: isUsPhone(about.phone) ? formatPhone(normalizePhone(about.phone)) : '',
+  };
 }
 
 /** The message to the customer and its translation. Empty without a time. */
-export function confirmation(firstName: string, start: string): { en: string; ru: string } {
-  if (nyMoment(start) === null) return { en: '', ru: '' };
-  const at = Date.parse(`${start}:00Z`);
-  const time = (start.endsWith(':00') ? hourEn : timeEn).format(at).replace(/\s/g, ' ');
+export function confirmation(about: About): { en: string; ru: string } {
+  if (nyMoment(about.start) === null) return { en: '', ru: '' };
+  const write = (title: string, language: 'en' | 'ru') => {
+    const values = valuesOf(about, language);
+    return `${title}\n\n${LINES.filter((l) => values[l]).map((l) => `${LABELS[l][language]}: ${values[l]}`).join('\n')}`;
+  };
+  return { en: write('Your appointment is confirmed.', 'en'), ru: write('Запись подтверждена.', 'ru') };
+}
+
+/**
+ * A message the owner edited, after the form changed: the lines about it are replaced.
+ * `changed` is what the text may be wrong about: its line is gone or was rewritten, so the owner has to look.
+ */
+export function followVisit(text: string, was: About, is: About): { text: string; changed?: 'time' | 'address' | 'phone' } {
+  const has = [was, is].map((v) => nyMoment(v.start) !== null);
+  if (was.start !== is.start && !(has[0] && has[1])) return { text, changed: 'time' };
+  if (!has[0]) return { text };
+  const [before, after] = [was, is].map((v) => valuesOf(v, 'en'));
+  let next = text;
+  for (const line of LINES.filter((l) => before[l] !== after[l])) {
+    const [old, now] = [before, after].map((v) => `${LABELS[line].en}: ${v[line]}`);
+    const lines = next.split('\n');
+    const at = before[line] && after[line] ? lines.indexOf(old) : -1;
+    // Without such a line the owner's text says nothing about it.
+    if (at < 0 && before[line] && line !== 'date' && line !== 'time' && !next.includes(`${LABELS[line].en}: `)) continue;
+    if (at < 0) return { text, changed: line === 'date' || line === 'time' ? 'time' : line };
+    lines[at] = now;
+    next = lines.join('\n');
+  }
+  return { text: next };
+}
+
+const CONTACT_LINE = new RegExp(`^(?:${LABELS.address.en}|${LABELS.phone.en}): .*$`);
+
+/** Our message without the customer's address and phone, for the AI and for finding other times in it. `contact` are those lines in Russian. */
+export function splitContact(text: string): { rest: string; contact: string } {
+  const lines = text.split('\n');
+  const isContact = (l: string) => CONTACT_LINE.test(l);
   return {
-    en: `Hi${firstName && ` ${firstName}`}, you're confirmed for ${dayEn.format(at)} at ${time}. See you then!`,
-    ru: `Здравствуйте${firstName && `, ${firstName}`}! Визит подтверждён: ${dayRu.format(at)}, ${start.slice(11)}. До встречи!`,
+    rest: lines.filter((l) => !isContact(l)).join('\n').trim(),
+    contact: lines.filter(isContact).map((l) => LINES.reduce((t, k) => t.replace(`${LABELS[k].en}: `, () => `${LABELS[k].ru}: `), l)).join('\n'),
   };
 }

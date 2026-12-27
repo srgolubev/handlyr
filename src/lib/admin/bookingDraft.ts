@@ -2,7 +2,7 @@ import 'server-only';
 import { AiError } from './aiError';
 import type { AiModel } from './aiModels';
 import {
-  AROUND, bookingErrors, confirmation, endFrom, fillFrom, firstNameOf, fixedFields, foreignPhones, isUsPhone, matchRequests, nameOf,
+  AROUND, bookingErrors, confirmation, endFrom, fillFrom, fixedFields, foreignPhones, isUsPhone, matchRequests, nameOf,
   type BookingForm, type Card, type Choice, type JobberClient, type JobberRequest, type Said,
 } from './bookingForm';
 import { addressOf, partsOf, readBusy } from './calendar';
@@ -193,9 +193,10 @@ export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingD
     phone: isUsPhone(got.phone) ? formatPhone(normalizePhone(got.phone)) : '', chatRead,
   };
   const duration = got.minutes || schedule.duration;
+  const contact = fillFrom(said, requested ?? client);
   const form: BookingForm = {
-    name, start: got.start, title: got.title, notes: got.notes, ...fillFrom(said, requested ?? client), ...choice,
-    end: endFrom(got.start, duration), message: confirmation(firstNameOf(name), got.start).en,
+    name, start: got.start, title: got.title, notes: got.notes, ...contact, ...choice,
+    end: endFrom(got.start, duration), message: confirmation({ ...contact, start: got.start }).en,
   };
   return {
     form, requests: list, clients, said, namesake: chosen !== '' && clients.length > 0, warning: await checkTime(form), problems,

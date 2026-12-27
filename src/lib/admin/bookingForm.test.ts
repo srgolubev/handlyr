@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 import {
-  addressNote, bookingErrors, foreignPhones, confirmation, endFrom, endOn, fillFrom, fixedFields, followVisit, hasToPick, matchRequests, parseBooking, readForm, readSaid, refill, replacesRelay, saidWith, typedFields,
+  addressNote, bookingErrors, foreignPhones, confirmation, endFrom, endOn, fillFrom, fixedFields, followVisit, hasToPick, matchRequests, parseBooking, readForm, readSaid, refill, replacesRelay, saidWith, splitContact, typedFields,
   type BookingForm, type Card, type Choice, type Contact, type JobberRequest, type Said,
 } from './bookingForm';
 import { isBookable, type Booking, type Lead } from './leads';
@@ -118,24 +118,39 @@ test('a start moved past an edited end is an error, not a night visit', () => {
   assert.match(bookingErrors({ ...form, start, end: endOn(start, '12:00') }).end ?? '', /позже начала/);
 });
 
-test('the confirmation names the day and hour in both languages', () => {
-  assert.equal(confirmation('Alex', '2026-12-29T16:00').en, "Hi Alex, you're confirmed for Tuesday, December 29 at 4 PM. See you then!");
-  assert.match(confirmation('Alex', '2026-12-29T16:00').ru, /Alex.*вторник, 29 декабря.*16:00/);
-  assert.match(confirmation('', '2026-12-29T09:30').en, /^Hi, you're confirmed for Tuesday, December 29 at 9:30 AM\./);
-  assert.deepEqual(confirmation('Alex', ''), { en: '', ru: '' });
+test('the confirmation is the date, time, address and phone', () => {
+  const at = (start: string, extra: Partial<BookingForm> = {}) => confirmation({ ...form, apt: '2B', state: 'ny', phone: '2125550101', start, ...extra });
+  assert.equal(at('2026-12-29T16:00').en,
+    'Your appointment is confirmed.\n\nDate: Tuesday, December 29\nTime: 4 PM\nAddress: 5 Example St, 2B, Testville, NY 11201\nPhone: (212) 555-0101');
+  assert.equal(at('2026-12-29T16:00').ru,
+    'Запись подтверждена.\n\nДата: вторник, 29 декабря\nВремя: 16:00\nАдрес: 5 Example St, 2B, Testville, NY 11201\nТелефон: (212) 555-0101');
+  assert.equal(at('2026-12-29T09:30', { phone: '', street: '' }).en, 'Your appointment is confirmed.\n\nDate: Tuesday, December 29\nTime: 9:30 AM');
+  assert.deepEqual(at(''), { en: '', ru: '' });
 });
 
-test('an edited message follows the name and start, or needs another look', () => {
-  const was = { name: 'Alex', start: '2026-12-29T10:00' };
-  const later = { ...was, start: '2026-12-29T14:00' };
-  const text = (name: string, start: string) => `${confirmation(name, start).en} Parking is $5 $& free.`;
-  assert.equal(followVisit(text(was.name, was.start), was, later), text('Alex', later.start));
-  assert.equal(followVisit(text(was.name, was.start), was, { ...later, name: 'Robin $&' }), text('Robin $&', later.start));
-  assert.equal(followVisit('See you at 10!', was, was), 'See you at 10!');
-  assert.equal(followVisit('See you at 10!', was, later), null);
-  assert.equal(followVisit('See you at 10!', was, { ...was, name: 'Robin' }), null);
-  assert.equal(followVisit('Written before the time', { name: 'Alex', start: '' }, was), null);
-  assert.equal(followVisit(text(was.name, was.start), was, { ...was, start: '' }), null);
+test('an edited message follows the time, address and phone, or needs another look', () => {
+  const text = (about: BookingForm) => `${confirmation(about).en}\nParking is $5 $& free.`;
+  for (const change of [{ start: '2026-12-30T14:00' }, { street: '7 $& St' }, { phone: '2125550142' }, { start: '2026-12-30T14:00', apt: '3', phone: '2125550142' }]) {
+    const is = { ...form, ...change };
+    assert.deepEqual(followVisit(text(form), form, is), { text: text(is) });
+  }
+  const own = 'See you at 10!';
+  assert.deepEqual(followVisit(own, form, form), { text: own });
+  assert.deepEqual(followVisit(own, form, { ...form, street: '7 Other St', phone: '2125550142' }), { text: own });
+  assert.equal(followVisit(own, form, { ...form, start: '2026-12-29T14:00' }).changed, 'time');
+  assert.equal(followVisit('Written before the time', { ...form, start: '' }, form).changed, 'time');
+  assert.equal(followVisit(text(form), form, { ...form, start: '' }).changed, 'time');
+  assert.equal(followVisit('Address: 5 Example St, side door', form, { ...form, street: '7 Other St' }).changed, 'address');
+  assert.equal(followVisit(text(form), form, { ...form, phone: '' }).changed, 'phone');
+  assert.equal(followVisit(text({ ...form, phone: '' }), { ...form, phone: '' }, form).changed, 'phone');
+});
+
+test('the address and phone can be taken out of our message', () => {
+  assert.deepEqual(splitContact(`${confirmation(form).en}\nSee you!`), {
+    rest: 'Your appointment is confirmed.\n\nDate: Tuesday, December 29\nTime: 10 AM\nSee you!',
+    contact: 'Адрес: 5 Example St, Testville, NY 11201\nТелефон: (212) 555-0101',
+  });
+  assert.deepEqual(splitContact('See you!'), { rest: 'See you!', contact: '' });
 });
 
 test('only an open or booked lead with something left to do can be booked', () => {

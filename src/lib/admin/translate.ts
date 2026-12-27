@@ -2,6 +2,7 @@ import 'server-only';
 import { askJson } from './ai';
 import { AiError } from './aiError';
 import type { AiModel } from './aiModels';
+import { splitContact } from './bookingForm';
 import type { Lead } from './leads';
 
 const SYSTEM = `You translate a chat between a customer and a small service business in New York into Russian, for the business owner.
@@ -31,9 +32,13 @@ const BATCH_ITEMS = 40;
 const BATCH_CHARS = 12_000;
 
 /** The next texts to translate, newest first, as many as fit in one call. */
-function pending(lead: Lead): { id: string; text: string }[] {
+function pending(lead: Lead): { id: string; text: string; contact?: string }[] {
   const all = [
-    ...lead.messages.filter((m) => m.text && m.ru === undefined).map((m) => ({ id: m.id, text: m.text })).reverse(),
+    ...lead.messages.filter((m) => m.text && m.ru === undefined).map((m) => {
+      // The customer's address and phone in our confirmation stay here.
+      const { rest, contact } = splitContact(m.text);
+      return m.from === 'business' && rest ? { id: m.id, text: rest, contact } : { id: m.id, text: m.text };
+    }).reverse(),
     ...(lead.description && lead.descriptionRu === undefined ? [{ id: REQUEST, text: lead.description }] : []),
   ];
   let chars = 0;
@@ -53,7 +58,7 @@ export async function translateNext(lead: Lead, model: AiModel): Promise<Record<
   const done: Record<string, string> = {};
   for (const { id, russian } of translations ?? []) {
     const text = texts[Number(id) - 1];
-    if (text && russian.trim()) done[text.id] = russian.trim();
+    if (text && russian.trim()) done[text.id] = [russian.trim(), text.contact].filter(Boolean).join('\n');
   }
   if (!Object.keys(done).length) throw new AiError('ИИ не смог перевести. Попробуйте ещё раз');
   return done;

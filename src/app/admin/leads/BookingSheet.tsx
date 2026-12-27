@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom';
 import type { Booked } from '@/lib/admin/booking';
 import type { BookingDraft } from '@/lib/admin/bookingDraft';
 import {
-  addressNote, bookingErrors, confirmation, endFrom, endOn, firstNameOf, fixedFields, followVisit, hasToPick, isFixed, isPast, LIMITS, mayHavePassed,
+  addressNote, bookingErrors, confirmation, endFrom, endOn, fixedFields, followVisit, hasToPick, isFixed, isPast, LIMITS, mayHavePassed,
   parseBooking, refill, replacesRelay, saidWith, typedFields, type About, type BookingForm, type Choice, type JobberClient, type Said,
 } from '@/lib/admin/bookingForm';
 import { isBookable, lastFromCustomer, type Lead } from '@/lib/admin/leads';
@@ -124,6 +124,8 @@ function Loading({ lead, onBook, onEdit }: Inside) {
   );
 }
 
+const CHANGED = { time: 'Время изменилось', address: 'Адрес изменился', phone: 'Телефон изменился' };
+
 type Typed = Omit<BookingForm, 'start' | 'end' | 'message' | keyof Choice> & { date: string; from: string };
 
 interface FieldsProps extends Omit<Inside, 'onBook'> {
@@ -141,11 +143,10 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
     const { start, end } = draft.form;
     return end === endFrom(start, draft.duration) ? null : end.slice(11);
   });
-  // Null while it's the generated one. `about` is the name and start its text was last right for.
+  // Null while it's the generated one. `about` is what its text was last right for.
   const [own, setOwn] = useState<{ text: string; about: About } | null>(() => {
-    const { start, message } = draft.form;
-    const name = firstNameOf(draft.form.name);
-    return message === confirmation(name, start).en ? null : { text: message, about: { name, start } };
+    const { message } = draft.form;
+    return message === confirmation(draft.form).en ? null : { text: message, about: draft.form };
   });
   const [choice, setChoice] = useState<Choice>({ requestId: draft.form.requestId, clientId: draft.form.clientId });
   const { requestId, clientId } = choice;
@@ -166,14 +167,14 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
   const to = ownTo ?? usualEnd.slice(11);
   const end = ownTo === null ? usualEnd : endOn(start, ownTo);
   const { date, from, ...texts } = typed;
-  const about: About = { name: firstNameOf(typed.name), start };
-  const written = confirmation(about.name, start);
+  const about: About = { ...texts, start };
+  const written = confirmation(about);
   const followed = own && followVisit(own.text, own.about, about);
-  const form: BookingForm = { ...texts, start, end, ...choice, message: own ? followed ?? own.text : written.en };
+  const form: BookingForm = { ...texts, start, end, ...choice, message: followed ? followed.text : written.en };
 
   const problems = bookingErrors(form, lead.booking);
-  if (own?.text.trim() && followed === null && !problems.start) {
-    problems.message = `${own.about.start === start ? 'Имя изменилось' : 'Время изменилось'}. Проверьте сообщение клиенту.`;
+  if (own?.text.trim() && followed?.changed && !problems.start) {
+    problems.message = `${CHANGED[followed.changed]}. Проверьте сообщение клиенту.`;
   }
   const tooLate = isPast(date) && !mayHavePassed(start, lead.booking);
   const errors: Record<string, string | false | undefined> = {
@@ -356,7 +357,7 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
           <label className={LABEL}>
             Сообщение клиенту
             <textarea
-              rows={3} {...field('message')} maxLength={LIMITS.message} value={form.message}
+              rows={7} {...field('message')} maxLength={LIMITS.message} value={form.message}
               placeholder={own === null ? 'Появится, когда укажете дату и время' : ''}
               onChange={(e) => { onEdit(); setOwn({ text: e.target.value, about: own && problems.start ? own.about : about }); }}
             />
@@ -365,7 +366,7 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
           {left.has('message') && problems.message && (
             <button type="button" onClick={() => { onEdit(); setOwn({ text: form.message, about }); }} className="min-h-11 text-sm font-semibold text-primary-700">Сообщение верное</button>
           )}
-          {own === null && written.ru && <p className="mt-2 border-l-3 border-primary-600 pl-3 text-sm text-neutral-600"><b className="block text-[13px] text-primary-700">По-русски</b>{written.ru}</p>}
+          {own === null && written.ru && <p className="mt-2 border-l-3 border-primary-600 pl-3 text-sm text-neutral-600"><b className="block text-[13px] text-primary-700">По-русски</b><span className="whitespace-pre-line">{written.ru}</span></p>}
           {own !== null && !own.text.trim() && <p className="mt-1 text-sm text-neutral-600">Пустое сообщение не отправится.</p>}
         </div>
         <p role="alert" className="text-sm font-medium text-error">{(!note.what || note.what === toCheck) && note.text}</p>

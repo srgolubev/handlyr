@@ -2,7 +2,7 @@ import 'server-only';
 import { askJson } from './ai';
 import { AiError, type Part } from './aiError';
 import type { AiModel } from './aiModels';
-import { isUsPhone, LIMITS, nameOf, type BookingForm } from './bookingForm';
+import { isUsPhone, LIMITS, nameOf, splitContact, type BookingForm } from './bookingForm';
 import { normalizePhone } from './contacts';
 import { autoPrompt, BOOKING_PROMPT, systemPrompt } from './draftRules';
 import { isPhoto, type Lead } from './leads';
@@ -62,7 +62,7 @@ function describe(lead: Lead, photosAttached: number, slots: Slot[] | null, visi
     booked_visit: visit && visitLabel(visit),
     files_sent: all.length,
     photos_attached: photosAttached,
-    conversation: lead.messages.map((m) => ({ from: m.from, sent_at: m.sentAt, text: m.text, files: m.attachments.length })),
+    conversation: lead.messages.map((m) => ({ from: m.from, sent_at: m.sentAt, text: m.from === 'business' ? splitContact(m.text).rest : m.text, files: m.attachments.length })),
   }, null, 1)}\n</lead>`;
 }
 

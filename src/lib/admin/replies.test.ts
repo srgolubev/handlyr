@@ -24,11 +24,13 @@ let runAutopilot: typeof import('./autopilot').runAutopilot;
 let tryFirstReply: typeof import('./trial').tryFirstReply;
 let draftReply: typeof import('./draft').draftReply;
 let replyIdeas: typeof import('./draft').replyIdeas;
+let translateNext: typeof import('./translate').translateNext;
 let sendMessage: typeof import('./thumbtackApi').sendMessage;
 before(async () => {
   ({ runAutopilot } = await import('./autopilot'));
   ({ tryFirstReply } = await import('./trial'));
   ({ draftReply, replyIdeas } = await import('./draft'));
+  ({ translateNext } = await import('./translate'));
   ({ sendMessage } = await import('./thumbtackApi'));
 });
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -383,4 +385,17 @@ test('a few replies to choose from, checked one by one', async () => {
   assert.equal((await ideas()).length, 1);
   give('nonsense');
   await assert.rejects(ideas(), /ИИ не смог/);
+});
+
+test('the address and phone in our confirmation are not given to the AI', async () => {
+  const text = 'Your appointment is confirmed.\n\nDate: Tuesday, December 29\nTime: 10 AM\nAddress: 5 Example St, Testville, NY 11201\nPhone: (212) 555-0142';
+  const lead: Lead = { ...savedLead(), description: '', messages: [{ id: 'm1', from: 'business', text, sentAt: now(), attachments: [] }] };
+  const isClean = () => assert.doesNotMatch(question.text, /5 Example St|555-0142/);
+  await draftReply(lead, emptyRules(), DEFAULT_MODEL, '', '', null);
+  assert.match(question.text, /Time: 10 AM/);
+  isClean();
+  answer = { translations: [{ id: '1', russian: 'Запись подтверждена.' }] } as unknown as Answer;
+  assert.deepEqual(await translateNext(lead, DEFAULT_MODEL), { m1: 'Запись подтверждена.\nАдрес: 5 Example St, Testville, NY 11201\nТелефон: (212) 555-0142' });
+  assert.match(question.text, /Time: 10 AM/);
+  isClean();
 });

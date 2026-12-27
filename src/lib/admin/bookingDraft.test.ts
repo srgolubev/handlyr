@@ -100,7 +100,7 @@ test('the form is filled from the chat, the rest from the lead', async () => {
   assert.deepEqual(form, {
     name: 'Alex Sample', phone: '', street: '5 Example St', apt: '2', city: 'Testville', state: 'NY', zip: '11201',
     start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Install two shelves', notes: 'Agreed on $85', requestId: '', clientId: '',
-    message: "Hi Alex, you're confirmed for Tuesday, December 29 at 10 AM. See you then!",
+    message: 'Your appointment is confirmed.\n\nDate: Tuesday, December 29\nTime: 10 AM\nAddress: 5 Example St, 2, Testville, NY 11201',
   });
   assert.deepEqual([warning, problems, duration], ['', [], 120]);
 });

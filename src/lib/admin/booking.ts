@@ -1,6 +1,6 @@
 import 'server-only';
 import { checkTime } from './bookingDraft';
-import { firstNameOf, fixedFields, foreignPhones, isFixed, isLikely, isPast, isSameChoice, type BookingForm, type Said } from './bookingForm';
+import { firstNameOf, fixedFields, foreignPhones, isFixed, isLikely, isPast, isSameChoice, splitContact, type BookingForm, type Said } from './bookingForm';
 import { normalizePhone } from './contacts';
 import { reread } from './conversation';
 import { JobberError, jobber } from './jobberApi';
@@ -201,7 +201,7 @@ async function run(id: string, form: BookingForm, seen: string, read: string, sa
   if (fixedFields(old, form).some((key) => (old?.form?.[key] ?? '') !== form[key])) {
     throw new Stop('Часть данных уже отправлена в Jobber, а в форме они другие. Откройте форму ещё раз.');
   }
-  const otherTime = namesOtherTime(form.message, form.start, form.end, firstNameOf(form.name));
+  const otherTime = namesOtherTime(splitContact(form.message).rest, form.start, form.end, firstNameOf(form.name));
   if (otherTime) throw new Stop(`В сообщении клиенту другое время: «${otherTime}».`);
   /** What is known to exist. Records made for another request or client are of no use. */
   let known: Booking = { at: old?.at ?? new Date().toISOString() };

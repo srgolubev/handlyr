@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
-import { confirmation } from './bookingForm';
 import type { Lead, Message } from './leads';
 import { customerWords, fillTimes, namesOtherTime, slotList, takenFlaw, timeFlaws, type Written } from './offer';
 import type { Slot } from './slots';
@@ -146,9 +145,7 @@ test('a message to the customer may name only the time of its visit', () => {
 
 test('a customer called Sun or Wed is not a day', () => {
   const other = (text: string, name: string) => namesOtherTime(text, TEN, '2026-12-29T12:00', name);
-  assert.equal(other(confirmation('Sun-Hee', TEN).en, 'Sun-Hee'), '');
   for (const name of ['Sun', 'Mon', 'Wed', 'Thu', 'Sat']) {
-    assert.equal(other(confirmation(name, TEN).en, name), '');
     assert.equal(other(`Hello, ${name}!\nSee you Tuesday.`, name), '');
     assert.equal(other(`Hi ${name}, see you ${name} at 10 AM.`, name), name);
     assert.equal(other(`Hi ${name}, see you then.`, 'Alex'), name);
