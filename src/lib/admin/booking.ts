@@ -1,6 +1,6 @@
 import 'server-only';
 import { checkTime } from './bookingDraft';
-import { firstNameOf, fixedFields, foreignPhones, hoursOf, isFixed, isLikely, isPast, isSameChoice, LABOR, splitContact, type BookingForm, type Said } from './bookingForm';
+import { firstNameOf, fixedFields, foreignPhones, isFixed, isLikely, isPast, isSameChoice, splitContact, type BookingForm, type Said } from './bookingForm';
 import { normalizePhone } from './contacts';
 import { reread } from './conversation';
 import { JobberError, jobber } from './jobberApi';
@@ -9,6 +9,7 @@ import { editLead, readLeads } from './leadStore';
 import { namesOtherTime } from './offer';
 import { placeFromJobber, placeLine, samePlace, sameText, type JobberAddress } from './place';
 import { reportStatus } from './report';
+import { forJobber, linesOf } from './services';
 import { nyMoment } from './slots';
 import { isAuthorized, sendMessage, ThumbtackError } from './thumbtackApi';
 
@@ -198,7 +199,7 @@ async function run(id: string, form: BookingForm, seen: string, read: string, sa
 
   const old = lead.booking;
   // A form saved before a field was added doesn't have it.
-  if (fixedFields(old, form).some((key) => (old?.form?.[key] ?? '') !== form[key])) {
+  if (fixedFields(old, form).some((key) => (key === 'lines' ? JSON.stringify(linesOf(old?.form)) !== JSON.stringify(form.lines) : (old?.form?.[key] ?? '') !== form[key]))) {
     throw new Stop('Часть данных уже отправлена в Jobber, а в форме они другие. Откройте форму ещё раз.');
   }
   const otherTime = namesOtherTime(splitContact(form.message).rest, form.start, form.end, firstNameOf(form.name));
@@ -338,11 +339,10 @@ async function run(id: string, form: BookingForm, seen: string, read: string, sa
   const mayHaveVisit = Boolean(known.jobId);
   if (!known.jobId) {
     letSettle('job');
-    const quantity = hoursOf(form.hours);
     await step<{ jobCreate?: { job?: Job | null } }>('job', CREATE_JOB, {
       input: {
         propertyId: known.propertyId, requestId: form.requestId || undefined, ...texts,
-        lineItems: quantity ? [{ ...LABOR, category: 'SERVICE', quantity, saveToProductsAndServices: false }] : undefined,
+        lineItems: form.lines.length ? forJobber(form.lines) : undefined,
         invoicing: { invoicingType: 'FIXED_PRICE', invoicingSchedule: 'ON_COMPLETION' }, scheduling: { createVisits: false, notifyTeam: false },
       },
     }, (data) => (data.jobCreate?.job ? jobIds(data.jobCreate.job) : undefined));

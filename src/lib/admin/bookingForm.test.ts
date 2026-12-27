@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
 import {
-  addressNote, bookingErrors, foreignPhones, confirmation, endFrom, endOn, fillFrom, fixedFields, followVisit, hasToPick, hoursOf, matchRequests, parseBooking, readForm, readSaid, refill, replacesRelay, saidWith, splitContact, typedFields,
+  addressNote, bookingErrors, foreignPhones, confirmation, endFrom, endOn, fillFrom, fixedFields, followVisit, hasToPick, matchRequests, parseBooking, readForm, readSaid, refill, replacesRelay, saidWith, splitContact, typedFields,
   type BookingForm, type Card, type Choice, type Contact, type JobberRequest, type Said,
 } from './bookingForm';
+import { LABOR, lineFrom, money, totalOf } from './services';
 import { isBookable, type Booking, type Lead } from './leads';
 
 /** A Saturday noon in New York. */
@@ -15,7 +16,7 @@ beforeEach(() => {
 const lead = { id: '1', name: 'Alex Sample', phone: '(212) 555-0101', status: 'open', createdAt: '2026-12-26T17:00:00.000Z' } as Lead;
 const form: BookingForm = {
   name: 'Alex Sample', phone: '(212) 555-0101', street: '5 Example St', apt: '', city: 'Testville', state: 'NY', zip: '11201',
-  start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Shelves', hours: '', notes: '', requestId: '', clientId: '', message: '',
+  start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Shelves', lines: [], notes: '', requestId: '', clientId: '', message: '',
 };
 const request = (id: string, extra: Partial<JobberRequest> = {}): JobberRequest =>
   ({ id, clientId: `client-${id}`, name: 'Robin Other', phones: [], title: 'Request', createdAt: '2026-12-26T17:05:00Z', own: [], places: [], more: false, ...extra });
@@ -60,13 +61,23 @@ test('a form is read, or the answer says what is wrong', () => {
   assert.equal(typeof parseBooking({ ...form, title: undefined }), 'string');
 });
 
-test('hours are a number, or nothing', () => {
-  for (const [text, hours] of [['', 0], ['3', 3], ['1.5', 1.5], ['1,5', 1.5], [' 2 ', 2], ['0', null], ['-1', null], ['25', null], ['two', null], ['1e1', null]] as const) {
-    assert.equal(hoursOf(text), hours, text);
-    assert.equal('hours' in bookingErrors({ ...form, hours: text }), hours === null, text);
-  }
-  const { hours, ...before } = form;
-  assert.equal(readForm(before)?.hours, hours); // a page opened before the field was added
+test('the services are read with the form', () => {
+  const line = lineFrom(LABOR, '3');
+  assert.deepEqual((parseBooking({ ...form, lines: [line] }) as BookingForm).lines, [line]);
+  assert.match(parseBooking({ ...form, lines: [{ ...line, quantity: '' }] }) as string, /количество/);
+  for (const lines of [null, 'x', [null], [{ ...line, name: ' ' }], [{ ...line, category: 'OTHER' }], [{ ...line, price: 69 }], Array(21).fill(line)]) assert.equal(readForm({ ...form, lines }), null);
+  const { lines, ...before } = form; // pages and bookings from before the services
+  assert.deepEqual(readForm(before)?.lines, lines);
+  assert.deepEqual(readForm({ ...before, hours: '3' })?.lines, [line]);
+});
+
+test('numbers of a line, as people type them', () => {
+  const line = (price: string, quantity: string) => ({ ...lineFrom(LABOR, quantity), price });
+  assert.equal(totalOf([line('69', '3'), line('-69', '1')]), 138); // a deduction in the catalog
+  assert.equal(totalOf([line('83,77', '1.5')]), 125.66);
+  assert.equal(totalOf([]), 0);
+  for (const [price, quantity] of [['', '1'], ['x', '1'], ['1e3', '1'], ['100000', '1'], ['69', ''], ['69', '0'], ['69', '-1'], ['69', '1000'], ['.', '1']]) assert.equal(totalOf([line(price, quantity)]), null, `${price} ${quantity}`);
+  assert.deepEqual([money(207), money(103.5), money(-69)], ['$207', '$103.50', '-$69']);
 });
 
 test('a request not chosen is not the same as a new client', () => {
@@ -94,7 +105,7 @@ test('a passed day is allowed for a visit that may exist', () => {
 
 test('each problem belongs to its field', () => {
   assert.deepEqual(bookingErrors(form), {});
-  const empty = Object.fromEntries(Object.keys(form).map((k) => [k, ''])) as unknown as BookingForm;
+  const empty = { ...Object.fromEntries(Object.keys(form).map((k) => [k, ''])), lines: [] } as unknown as BookingForm;
   assert.deepEqual(Object.keys(bookingErrors(empty)).sort(), ['city', 'end', 'name', 'start', 'state', 'street', 'zip']);
   assert.deepEqual(Object.keys(bookingErrors({ ...form, phone: '555-0101' })), ['phone']);
   assert.deepEqual(Object.keys(bookingErrors({ ...form, start: '2026-02-30T10:00' })), ['start']);

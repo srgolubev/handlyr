@@ -5,11 +5,12 @@ import { flushSync } from 'react-dom';
 import type { Booked } from '@/lib/admin/booking';
 import type { BookingDraft } from '@/lib/admin/bookingDraft';
 import {
-  addressNote, bookingErrors, confirmation, endFrom, endOn, fixedFields, followVisit, hasToPick, hoursOf, isFixed, isPast, LABOR, LIMITS, mayHavePassed,
+  addressNote, bookingErrors, confirmation, endFrom, endOn, fixedFields, followVisit, hasToPick, isFixed, isPast, LIMITS, mayHavePassed,
   parseBooking, refill, replacesRelay, saidWith, typedFields, type About, type BookingForm, type Choice, type JobberClient, type Said,
 } from '@/lib/admin/bookingForm';
 import { isBookable, lastFromCustomer, type Lead } from '@/lib/admin/leads';
 import { placeLine, samePlace } from '@/lib/admin/place';
+import { lineFrom, MAX_LINES, money, priceOf, quantityOf, totalOf, type Line, type Service } from '@/lib/admin/services';
 import { call } from '../api';
 import Sheet from '../Sheet';
 import { when } from './format';
@@ -126,7 +127,7 @@ function Loading({ lead, onBook, onEdit }: Inside) {
 
 const CHANGED = { time: 'Время изменилось', address: 'Адрес изменился', phone: 'Телефон изменился' };
 
-type Typed = Omit<BookingForm, 'start' | 'end' | 'message' | keyof Choice> & { date: string; from: string };
+type Typed = Omit<BookingForm, 'start' | 'end' | 'message' | 'lines' | keyof Choice> & { date: string; from: string };
 
 interface FieldsProps extends Omit<Inside, 'onBook'> {
   draft: BookingDraft;
@@ -135,9 +136,10 @@ interface FieldsProps extends Omit<Inside, 'onBook'> {
 
 function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
   const [typed, setTyped] = useState<Typed>(() => {
-    const { name, phone, street, apt, city, state, zip, start, title, hours, notes } = draft.form;
-    return { name, phone, street, apt, city, state, zip, title, hours, notes, date: start.slice(0, 10), from: start.slice(11) };
+    const { name, phone, street, apt, city, state, zip, start, title, notes } = draft.form;
+    return { name, phone, street, apt, city, state, zip, title, notes, date: start.slice(0, 10), from: start.slice(11) };
   });
+  const [lines, setLines] = useState(draft.form.lines);
   // Null until the owner changes it: then it follows the start.
   const [ownTo, setOwnTo] = useState(() => {
     const { start, end } = draft.form;
@@ -170,13 +172,12 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
   const about: About = { ...texts, start };
   const written = confirmation(about);
   const followed = own && followVisit(own.text, own.about, about);
-  const form: BookingForm = { ...texts, start, end, ...choice, message: followed ? followed.text : written.en };
+  const form: BookingForm = { ...texts, lines, start, end, ...choice, message: followed ? followed.text : written.en };
 
   const problems = bookingErrors(form, lead.booking);
   if (own?.text.trim() && followed?.changed && !problems.start) {
     problems.message = `${CHANGED[followed.changed]}. Проверьте сообщение клиенту.`;
   }
-  const hours = hoursOf(typed.hours);
   const tooLate = isPast(date) && !mayHavePassed(start, lead.booking);
   const errors: Record<string, string | false | undefined> = {
     ...problems,
@@ -353,14 +354,11 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
           </p>
         </fieldset>
         <div><label className={LABEL}>Работа<input {...text('title')} /></label></div>
-        <div>
-          <label className={LABEL}>Часы работы<input inputMode="decimal" {...text('hours', 'booking-hours-hint')} /></label>
-          {error('hours')}
-          <p id="booking-hours-hint" role="status" className="mt-1 text-sm text-neutral-600">
-            {hours ? `В Jobber добавлю ${LABOR.name}: ${hours} × $${LABOR.unitPrice} = $${(hours * LABOR.unitPrice).toFixed(2).replace('.00', '')}.`
-              : hours === 0 && (isStill('hours') ? 'Строки услуги нет.' : 'Без часов строка услуги в Jobber не добавится.')}
-          </p>
-        </div>
+        <Services
+          lines={lines} services={draft.services} noCatalog={draft.noCatalog} still={isStill('lines')} showErrors={left.has('lines')}
+          onChange={(next) => { onEdit(); setLines(next); }} onLeave={() => setLeft((all) => new Set(all).add('lines'))}
+        />
+        {error('lines')}
         <div><label className={LABEL}>Заметки<textarea rows={3} {...text('notes')} /></label></div>
         <div>
           <label className={LABEL}>
@@ -384,5 +382,69 @@ function Fields({ lead, draft, onBook, onEdit }: FieldsProps) {
         </button>
       </fieldset>
     </form>
+  );
+}
+
+interface ServicesProps {
+  lines: Line[];
+  services: Service[];
+  noCatalog: boolean;
+  still: boolean;
+  showErrors: boolean;
+  onChange: (lines: Line[]) => void;
+  onLeave: () => void;
+}
+
+/** The lines of the job, added from Jobber's catalog. */
+function Services({ lines, services, noCatalog, still, showErrors, onChange, onLeave }: ServicesProps) {
+  const total = totalOf(lines);
+  const change = (at: number, part: Partial<Line>) => onChange(lines.map((l, i) => (i === at ? { ...l, ...part } : l)));
+  const number = (at: number, key: 'price' | 'quantity', label: string) => {
+    const wrong = showErrors && (key === 'price' ? priceOf : quantityOf)(lines[at]) === null;
+    return (
+      <label className={LABEL}>
+        {label}
+        <input
+          inputMode="decimal" autoComplete="off" maxLength={12} readOnly={still} value={lines[at][key]} onBlur={onLeave}
+          aria-invalid={wrong || undefined} aria-label={`${label}, ${lines[at].name}`} aria-describedby={wrong ? 'booking-lines-error' : undefined}
+          onChange={(e) => change(at, { [key]: e.target.value })}
+          className={`${INPUT} ${still ? 'bg-neutral-100' : 'bg-white'} ${wrong ? 'border-error' : 'border-neutral-300'}`}
+        />
+      </label>
+    );
+  };
+  return (
+    <fieldset className="space-y-3">
+      <legend className="font-semibold">Услуги</legend>
+      {lines.map((line, i) => (
+        <div key={i} className="rounded-xl border border-neutral-300 px-3 pb-3 pt-1">
+          <div className="flex min-h-11 items-center justify-between gap-3">
+            <span lang="en" className="min-w-0 break-words font-medium">{line.name}</span>
+            {!still && (
+              <button type="button" aria-label={`Убрать ${line.name}`} onClick={() => onChange(lines.filter((_, at) => at !== i))} className="min-h-11 shrink-0 text-sm font-semibold text-primary-700">
+                Убрать
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            {number(i, 'price', 'Цена, $')}
+            {number(i, 'quantity', 'Количество')}
+          </div>
+        </div>
+      ))}
+      {!still && lines.length < MAX_LINES && (
+        <select
+          aria-label="Добавить услугу" value="" className={`${INPUT} border-neutral-300 bg-white`}
+          onChange={(e) => onChange([...lines, lineFrom(services[Number(e.target.value)], '1')])}
+        >
+          <option value="" disabled>Добавить услугу</option>
+          {services.map((s, i) => <option key={i} value={i}>{`${s.name} · ${money(s.price)}`}</option>)}
+        </select>
+      )}
+      <p role="status" className="text-sm text-neutral-600">
+        {!lines.length ? 'Работа в Jobber будет без услуг и суммы.' : total !== null && `Итого ${money(total)}`}
+      </p>
+      {noCatalog && !still && <p className="text-sm text-neutral-600">Каталог Jobber не загрузился, доступна только обычная услуга.</p>}
+    </fieldset>
   );
 }

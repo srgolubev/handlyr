@@ -31,6 +31,11 @@ const lead: Lead = {
 const NOTHING = { name: '', phone: '', street: '', apt: '', city: '', state: '', zip: '', start: '', title: '', notes: '', minutes: 0, hours: 0 };
 const SAID = { ...NOTHING, street: '5 Example St', apt: '2', start: '2026-12-29T10:00', title: 'Install two shelves', notes: 'Agreed on $85', hours: 3 };
 
+const product = (name: string, defaultUnitCost: number, extra: object = {}) => ({ name, description: null, category: 'SERVICE', defaultUnitCost, taxable: true, visible: true, ...extra });
+/** The usual service, at the price of the catalog and not of the code. */
+const LINE = { name: 'General Handyman Labor', description: 'By the hour', category: 'SERVICE', taxable: true, price: '75', quantity: '1' };
+let catalog: object[] | null;
+
 let answer: object;
 let visits: object[] | null;
 /** One item is one page. */
@@ -62,6 +67,7 @@ beforeEach(() => {
   log = mock.method(console, 'error', () => {});
   [answer, visits, requests, minutes, queries, routes, question] = [SAID, [], [[]], 20, [], [], undefined];
   [found, moreFound] = [[], false];
+  catalog = [product('TV mounting', 120), product('General Handyman Labor', 75, { description: 'By the hour' }), product('Old', 1, { visible: false }), product('Bottle', 11.98, { category: 'PRODUCT', taxable: null })];
   writeFileSync(path.join(dir, 'jobber-tokens.json'), JSON.stringify({ access: 'access', refresh: 'refresh', expiresAt: Date.parse('2100-01-01') }));
   globalThis.fetch = async (input, init = {}) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -69,6 +75,7 @@ beforeEach(() => {
     if (url.startsWith('https://api.getjobber.com/')) {
       assert.match(body.query, /^query /); // the form never changes anything
       queries.push(body);
+      if (body.query.includes('products(')) return catalog ? Response.json({ data: { products: { nodes: catalog } } }) : new Response('', { status: 503 });
       if (body.query.includes('searchTerm')) {
         return found ? Response.json({ data: { clients: { nodes: found, pageInfo: { hasNextPage: moreFound } } } }) : new Response('', { status: 503 });
       }
@@ -99,7 +106,7 @@ test('the form is filled from the chat, the rest from the lead', async () => {
   const { form, warning, problems, duration } = await draft();
   assert.deepEqual(form, {
     name: 'Alex Sample', phone: '', street: '5 Example St', apt: '2', city: 'Testville', state: 'NY', zip: '11201',
-    start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Install two shelves', hours: '3', notes: 'Agreed on $85', requestId: '', clientId: '',
+    start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Install two shelves', lines: [{ ...LINE, quantity: '3' }], notes: 'Agreed on $85', requestId: '', clientId: '',
     message: 'Your appointment is confirmed.\n\nDate: Tuesday, December 29\nTime: 10 AM\nAddress: 5 Example St, 2, Testville, NY 11201',
   });
   assert.deepEqual([warning, problems, duration], ['', [], 120]);
@@ -108,9 +115,9 @@ test('the form is filled from the chat, the rest from the lead', async () => {
 test('what nobody said stays empty', async () => {
   answer = NOTHING;
   const { form } = await draft({ ...lead, name: 'Без имени', phone: '', address: '', category: '' });
-  const { minutes: none, ...empty } = NOTHING;
-  assert.equal(none, 0);
-  assert.deepEqual(form, { ...empty, hours: '', end: '', requestId: '', clientId: '', message: '' });
+  const { minutes: none, hours, ...empty } = NOTHING;
+  assert.deepEqual([none, hours], [0, 0]);
+  assert.deepEqual(form, { ...empty, lines: [], end: '', requestId: '', clientId: '', message: '' });
   assert.ok(!queries.some((q) => q.query.includes('searchTerm'))); // there is no name to look for
 });
 
@@ -211,7 +218,7 @@ test('when requests fail, or there are too many, the form still opens and warns'
   }
 });
 
-const form = { ...NOTHING, hours: '', street: '5 Example St', city: 'Testville', state: 'NY', zip: '11201', start: '2026-12-29T10:00', end: '2026-12-29T12:00', requestId: '', clientId: '', message: '' } as BookingForm;
+const form = { ...NOTHING, lines: [], street: '5 Example St', city: 'Testville', state: 'NY', zip: '11201', start: '2026-12-29T10:00', end: '2026-12-29T12:00', requestId: '', clientId: '', message: '' } as BookingForm;
 
 test('a time is checked against the calendar and the drive from the exact address', async () => {
   visits = [visit('11:30', '13:00')];
@@ -290,11 +297,26 @@ test('the length of the visit is estimated, within reason', async () => {
 });
 
 test('the hours are the ones from the chat, only for the handyman', async () => {
-  const hours = async (said: unknown, l = lead) => { answer = { ...SAID, hours: said }; return (await draft(l)).form.hours; };
+  const hours = async (said: unknown, l = lead) => { answer = { ...SAID, hours: said }; return (await draft(l)).form.lines.map((x) => x.quantity).join(); };
   for (const [said, is] of [[2, '2'], [1.5, '1.5'], ['3', '3'], [1.6, '1.5'], [0, ''], [-1, ''], [40, ''], ['many', ''], [null, '']] as const) assert.equal(await hours(said), is, String(said));
   assert.equal(await hours(2, { ...lead, business: 'Computer Solutions' }), '');
   assert.equal(await hours(2, { ...lead, messages: lead.messages.filter((m) => m.from === 'customer') }), '');
   assert.match(question!.system, /hours: /);
+});
+
+test('the services come from the catalog, the usual one first', async () => {
+  const got = await draft();
+  assert.deepEqual(got.services.map((s) => [s.name, s.price, s.category, s.taxable]), [
+    ['General Handyman Labor', 75, 'SERVICE', true], ['Bottle', 11.98, 'PRODUCT', false], ['TV mounting', 120, 'SERVICE', true],
+  ]);
+  assert.equal(got.noCatalog, false);
+});
+
+test('without the catalog there is still the usual service, and the form opens', async () => {
+  catalog = null;
+  const got = await draft();
+  assert.deepEqual([got.services.map((s) => s.name), got.noCatalog, got.problems], [['General Handyman Labor'], true, []]);
+  assert.deepEqual([got.form.lines[0].price, got.form.lines[0].quantity], ['69', '3']);
 });
 
 test('the only client with the full name is chosen, and gives the address and phone', async () => {

@@ -2,7 +2,7 @@ import 'server-only';
 import { askJson } from './ai';
 import { AiError, type Part } from './aiError';
 import type { AiModel } from './aiModels';
-import { hoursOf, isUsPhone, LIMITS, nameOf, splitContact, type BookingForm } from './bookingForm';
+import { isUsPhone, LIMITS, nameOf, splitContact, type BookingForm } from './bookingForm';
 import { normalizePhone } from './contacts';
 import { autoPrompt, BOOKING_PROMPT, systemPrompt } from './draftRules';
 import { isPhoto, type Lead } from './leads';
@@ -196,7 +196,7 @@ export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: key
 
 const EXTRACTED = ['name', 'phone', 'street', 'apt', 'city', 'state', 'zip', 'start', 'title', 'notes'] as const;
 /** `minutes` is a guess at the length of the visit, 0 when the work doesn't tell. */
-export type Extracted = Pick<BookingForm, (typeof EXTRACTED)[number] | 'hours'> & { minutes: number };
+export type Extracted = Pick<BookingForm, (typeof EXTRACTED)[number]> & { minutes: number; /** Hours of work agreed in the chat, 0 when none were named. */ hours: number };
 
 const BOOKING = {
   type: 'object',
@@ -209,6 +209,12 @@ const [SHORTEST_VISIT, LONGEST_VISIT] = [30, 480];
 function visitMinutes(value: unknown): number {
   const minutes = Number(value);
   return minutes >= SHORTEST_VISIT && minutes <= LONGEST_VISIT ? Math.ceil(minutes / 30) * 30 : 0;
+}
+
+const MOST_HOURS = 24;
+function agreedHours(value: unknown): number {
+  const hours = Math.round(Number(value) * 4) / 4;
+  return hours > 0 && hours <= MOST_HOURS ? hours : 0;
 }
 
 /** Whether the customer wrote this number: the AI may take the business's, or make one up. */
@@ -252,6 +258,6 @@ export async function extractBooking(lead: Lead, model: AiModel): Promise<Extrac
     start: answered && (nyMoment(said.start) ?? 0) > Date.now() ? said.start : '',
     minutes: visitMinutes(got?.minutes),
     // Without a word from the business nothing was agreed.
-    hours: answered ? String(hoursOf(String((Math.round(Number(got?.hours) * 4) / 4) || '')) || '') : '',
+    hours: answered ? agreedHours(got?.hours) : 0,
   };
 }

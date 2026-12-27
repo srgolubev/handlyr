@@ -49,7 +49,10 @@ const TEXT = 'Your appointment is confirmed.\n\nDate: Tuesday, December 29\nTime
 
 const form: BookingForm = {
   name: 'Alex Sample', phone: '2125550142', street: '5 Example St', apt: '2', city: 'Testville', state: 'NY', zip: '11201',
-  start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Install "two" shelves', hours: '1,5', notes: 'Agreed on $85', requestId: 'request-1', clientId: '', message: TEXT,
+  start: '2026-12-29T10:00', end: '2026-12-29T12:00', title: 'Install "two" shelves', lines: [
+    { name: 'Shelves Installation', description: 'Wall shelves', category: 'SERVICE', taxable: true, price: '120', quantity: '1,5' },
+    { name: 'Materials', description: '', category: 'PRODUCT', taxable: false, price: '83.77', quantity: '1' },
+  ], notes: 'Agreed on $85', requestId: 'request-1', clientId: '', message: TEXT,
 };
 const newClient: BookingForm = { ...form, requestId: '' };
 
@@ -214,10 +217,10 @@ test('one press: phone, address, job, visit, then the status and the message', a
   assert.deepEqual(inputs.jobCreate, {
     input: {
       propertyId: 'property-1', requestId: 'request-1', title: form.title, instructions: form.notes,
-      lineItems: [{
-        name: 'General Handyman Labor', description: 'Hourly labor charge for general handyman services including minor repairs, installations, and maintenance tasks.',
-        category: 'SERVICE', taxable: true, unitPrice: 69, quantity: 1.5, saveToProductsAndServices: false,
-      }],
+      lineItems: [
+        { name: 'Shelves Installation', description: 'Wall shelves', category: 'SERVICE', taxable: true, unitPrice: 120, quantity: 1.5, saveToProductsAndServices: false },
+        { name: 'Materials', category: 'PRODUCT', taxable: false, unitPrice: 83.77, quantity: 1, saveToProductsAndServices: false },
+      ],
       invoicing: { invoicingType: 'FIXED_PRICE', invoicingSchedule: 'ON_COMPLETION' }, scheduling: { createVisits: false, notifyTeam: false },
     },
   });
@@ -255,8 +258,8 @@ test('a new client is created first, with the name in two parts', async () => {
   assert.ok(!('requestId' in inputs.jobCreate.input));
 });
 
-test('without hours the job has no line', async () => {
-  await book('1', { ...form, hours: '' });
+test('without services the job has no lines', async () => {
+  await book('1', { ...form, lines: [] });
   assert.ok(!('lineItems' in inputs.jobCreate.input));
 });
 

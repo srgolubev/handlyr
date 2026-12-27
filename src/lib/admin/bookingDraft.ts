@@ -13,6 +13,7 @@ import type { Lead } from './leads';
 import { readLeads } from './leadStore';
 import { fillPlace, placeFromJobber, samePlace, sameText, tidyPlace, type JobberAddress, type Place } from './place';
 import { rulesFor } from './rules';
+import { LABOR, lineFrom, linesOf, type Service } from './services';
 import { readSchedule } from './scheduleStore';
 import { fits, inHours, nyDate, nyMoment, nyTime } from './slots';
 import { drivesFor } from './travel';
@@ -36,6 +37,10 @@ export interface BookingDraft {
   warning: string;
   /** What couldn't be loaded. */
   problems: string[];
+  /** What can be added to the job. */
+  services: Service[];
+  /** Jobber didn't give its catalog: there is only the usual service. */
+  noCatalog: boolean;
   /** Length of a new visit, in minutes. */
   duration: number;
   /** The AI guessed that length. */
@@ -110,6 +115,18 @@ async function readClients(name: string, thumbtack: Set<string>): Promise<{ foun
   return { found, all: !clients.pageInfo.hasNextPage };
 }
 
+const READ_SERVICES = `query ReadServices {
+  products(first: 100) { nodes { name description category defaultUnitCost taxable visible } }
+}`;
+/** The catalog by name, without what the owner has put away. */
+async function readServices(): Promise<Service[]> {
+  type Product = { name: string; description: string | null; category: string; defaultUnitCost: number; taxable: boolean | null; visible: boolean | null };
+  const { products } = await jobber<{ products: { nodes: Product[] } }>(READ_SERVICES, {}, BUDGET);
+  return products.nodes.filter((p) => p.visible !== false && p.name.trim()).map((p): Service => ({
+    name: p.name.trim(), description: p.description ?? '', category: p.category === 'PRODUCT' ? 'PRODUCT' : 'SERVICE', taxable: p.taxable === true, price: p.defaultUnitCost,
+  })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
 // The class only: a message may quote names or addresses.
 const logFailure = (what: string, e: unknown) => console.error(`Booking form: ${what}`, (e as Error)?.constructor?.name);
 
@@ -134,7 +151,7 @@ export async function checkTime(f: BookingForm): Promise<string> {
   return found.filter(Boolean).join(' ');
 }
 
-const NOTHING: Extracted = { name: '', phone: '', street: '', apt: '', city: '', state: '', zip: '', start: '', title: '', notes: '', hours: '', minutes: 0 };
+const NOTHING: Extracted = { name: '', phone: '', street: '', apt: '', city: '', state: '', zip: '', start: '', title: '', notes: '', hours: 0, minutes: 0 };
 const placeOf = ({ street, apt, city, state, zip }: Place): Place => ({ street, apt, city, state, zip });
 
 /** The form for a lead. An unfinished booking opens as it was saved. */
@@ -143,7 +160,7 @@ export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingD
   const problems: string[] = [];
   const thumbtack = foreignPhones(lead, (await readLeads('production')).leads).add(normalizePhone(lead.phone));
   let chatRead = !saved;
-  const [got, requests, schedule] = await Promise.all([
+  const [got, requests, schedule, catalog] = await Promise.all([
     saved ? NOTHING : extractBooking(lead, model).catch((e) => {
       if (!(e instanceof AiError)) throw e;
       problems.push(`ИИ не заполнил форму: ${e.message}.`);
@@ -156,7 +173,15 @@ export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingD
       return null;
     }),
     readSchedule(),
+    readServices().catch((e) => {
+      logFailure('services not read', e);
+      return null;
+    }),
   ]);
+  const labor = catalog?.find((s) => sameText(s.name) === sameText(LABOR.name)) ?? LABOR;
+  // The usual one goes first.
+  const services = [labor, ...(catalog ?? []).filter((s) => s !== labor)];
+  const offered = { services, noCatalog: catalog === null };
   const name = saved?.name || got.name || nameOf(lead);
   const { found, all } = name ? await readClients(name, thumbtack).catch((e) => {
     logFailure('clients not read', e);
@@ -172,12 +197,12 @@ export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingD
   if (saved) {
     // Before it was kept what the chat said, Thumbtack's number was filled in when there was no other.
     const isRelay = !lead.booking?.said && normalizePhone(saved.phone) === normalizePhone(lead.phone) && !fixedFields(lead.booking, saved).includes('phone');
-    const form = { ...saved, clientId: saved.clientId ?? '', hours: saved.hours ?? '', phone: isRelay ? '' : formatPhone(saved.phone) };
+    const form = { ...saved, clientId: saved.clientId ?? '', lines: linesOf(saved), phone: isRelay ? '' : formatPhone(saved.phone) };
     // A visit that is in the calendar, or may be, would overlap with itself.
     const warning = lead.booking?.visitId || lead.booking?.pending === 'visit' ? '' : await checkTime(form);
     const length = ((nyMoment(form.end) ?? 0) - (nyMoment(form.start) ?? 0)) / 60_000;
     return {
-      form, requests: list, clients, said: lead.booking?.said ?? null, namesake: false, warning, problems,
+      form, requests: list, clients, said: lead.booking?.said ?? null, ...offered, namesake: false, warning, problems,
       duration: length > 0 ? length : schedule.duration, estimated: false,
     };
   }
@@ -198,11 +223,11 @@ export async function draftBooking(lead: Lead, model: AiModel): Promise<BookingD
   const form: BookingForm = {
     name, start: got.start, title: got.title, notes: got.notes,
     // The line is a handyman's work.
-    hours: rulesFor(lead) === 'computer' ? '' : got.hours, ...contact, ...choice,
+    lines: rulesFor(lead) === 'computer' || !got.hours ? [] : [lineFrom(labor, String(got.hours))], ...contact, ...choice,
     end: endFrom(got.start, duration), message: confirmation({ ...contact, start: got.start }).en,
   };
   return {
-    form, requests: list, clients, said, namesake: chosen !== '' && clients.length > 0, warning: await checkTime(form), problems,
+    form, requests: list, clients, said, ...offered, namesake: chosen !== '' && clients.length > 0, warning: await checkTime(form), problems,
     duration, estimated: got.minutes > 0,
   };
 }
