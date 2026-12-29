@@ -8,6 +8,7 @@ import UnreadBadge from './UnreadBadge';
 const PAGES: { href: string; label: string; icon: IconName }[] = [
   { href: '/admin/leads', label: 'Чаты', icon: 'chats' },
   { href: '/admin', label: 'Отзывы', icon: 'star' },
+  { href: '/admin/stats', label: 'Доход', icon: 'chart' },
   { href: '/admin/settings', label: 'Настройки', icon: 'settings' },
 ];
 
