@@ -4,7 +4,7 @@ import { AiError, type Part } from './aiError';
 import type { AiModel } from './aiModels';
 import { isUsPhone, LIMITS, nameOf, splitContact, type BookingForm } from './bookingForm';
 import { normalizePhone } from './contacts';
-import { autoPrompt, BOOKING_PROMPT, systemPrompt } from './draftRules';
+import { autoPrompt, BOOKING_PROMPT, LAST_REMINDER, REMINDER, systemPrompt } from './draftRules';
 import { isPhoto, type Lead } from './leads';
 import { customerWords, fillTimes, IN_DRAFT, slotList, timeFlaws, visitLabel, type BookedVisit } from './offer';
 import { photosForAi } from './photos';
@@ -89,6 +89,10 @@ function finish({ reply, russian, offers }: Raw, lead: Lead, slots: Slot[] | nul
   return { reply: written(reply, 'en'), russian: written(russian, 'ru'), ...(warning && { warning }) };
 }
 
+/** The customer owes us an answer. Not once a visit is scheduled: then silence is fine. */
+const isQuiet = (lead: Lead) => lead.status === 'open' && lead.messages.at(-1)?.from === 'business';
+const WROTE_LAST = `The business wrote last. Unless the customer said goodbye or will write later themselves, this is a reminder. ${REMINDER}`;
+
 const NO_REPLY = 'ИИ не смог написать черновик. Попробуйте ещё раз';
 
 /** `slots` are the free visit times, null when the calendar isn't known. `busy` is what the calendar has. */
@@ -98,6 +102,7 @@ export async function draftReply(lead: Lead, rules: Rules, model: AiModel, wish:
     slots && nowInNewYork(),
     current && `<current_draft>\n${current}\n</current_draft>`,
     wish && `<owner_wish>\n${wish}\n</owner_wish>`,
+    !current && isQuiet(lead) && WROTE_LAST,
     current ? 'Rewrite the current draft.' : 'Write the next reply to this customer.',
   ].filter(Boolean).join('\n\n');
   const draft = finish(await askJson<Raw>(model, {
@@ -113,6 +118,7 @@ export async function replyIdeas(lead: Lead, rules: Rules, model: AiModel, seen:
   const task = [
     slots && nowInNewYork(),
     seen.length > 0 && `<already_seen>\n${JSON.stringify(seen, null, 1)}\n</already_seen>\n\nThe owner has seen these and wants different ones.`,
+    isQuiet(lead) && `${WROTE_LAST}\nEach of the three asks a different question.`,
     'Write the three replies to choose from.',
   ].filter(Boolean).join('\n\n');
   const got = await askJson<Partial<Record<string, Raw & { title?: unknown }>> | null>(model, {
@@ -150,11 +156,13 @@ const DECISION_WITH_TIMES = {
   required: [...DECISION.required, 'offers', 'job_clear'],
 };
 
-const TASKS = {
-  reply: 'Answer this customer.',
-  followup: 'The customer has not answered your last message for a while. Write one short friendly reminder of 1-2 sentences that makes it easy to answer. Don\'t repeat your last message, don\'t press, don\'t offer discounts. Keep silent if the customer said they would write later, or if the next step is the owner\'s.',
-};
-const NO_TIMES = ' Don\'t name a visit time or mention any other day or time.';
+type Kind = 'reply' | 'followup';
+const SILENCE = 'Keep silent if the customer said they would write later, or if the next step is the owner\'s.';
+const NO_TIMES = 'Don\'t name a visit time or mention any other day or time. Asking about mornings or afternoons in general is fine.';
+function autoTask(lead: Lead, kind: Kind, off: boolean): string {
+  if (kind === 'reply') return 'Answer this customer.';
+  return [REMINDER, lead.auto?.followUps ? LAST_REMINDER : '', SILENCE, off ? '' : NO_TIMES].filter(Boolean).join('\n');
+}
 
 const LONGEST = 1200;
 const amounts = (text: string) => [...text.matchAll(/\$\s?(\d[\d,]*(?:\.\d+)?)/g)].map((m) => Number(m[1].replace(/,/g, '')));
@@ -172,12 +180,12 @@ function flaw(reply: string, lead: Lead, rules: Rules): string {
  * Decides on a message nobody will check before it's sent. A reminder never offers times: its `slots` are null.
  * With 'off' nothing about times is asked of the AI or checked.
  */
-export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: keyof typeof TASKS, times: Slot[] | null | 'off'): Promise<Decision> {
+export async function decide(lead: Lead, rules: Rules, model: AiModel, kind: Kind, times: Slot[] | null | 'off'): Promise<Decision> {
   const off = times === 'off';
   const slots = off ? null : times;
   const got = await askJson<Partial<Decision> & { send?: boolean; job_clear?: boolean }>(model, {
     system: autoPrompt(rules, off ? 'off' : slots !== null), schema: off ? DECISION : DECISION_WITH_TIMES,
-    ...(await ask(lead, `${nowInNewYork()} ${TASKS[kind]}${!off && kind === 'followup' ? NO_TIMES : ''}`, slots)),
+    ...(await ask(lead, `${nowInNewYork()} ${autoTask(lead, kind, off)}`, slots)),
   });
   const reason = typeof got.reason === 'string' ? got.reason.trim().slice(0, 300) : '';
   const silent = (why: string): Decision => ({ reply: '', russian: '', offers: [], finished: true, reason: why });

@@ -188,6 +188,38 @@ test('a reminder never offers a time', async () => {
   assert.equal(savedLead().auto?.log.at(-1)?.note, FLAW);
 });
 
+test('reminders ask one easy question, and the second is told it is the last', async () => {
+  const lead = savedLead();
+  for (const followUps of [0, 1]) {
+    save('thumbtack.json', { leads: [{ ...lead, auto: { ...lead.auto, followUps, replyAt: undefined, followUpAt: now() } }], reviews: [], lastEventAt: '' });
+    answer = { ...PLAIN, reply: 'No need to look up the model. Are mornings or afternoons better for you?' };
+    sent = [];
+    await runAutopilot();
+    assert.deepEqual(sent, [answer.reply]);
+    assert.match(question.text, /end with one specific question/);
+    assert.equal(question.text.includes('this is the last'), followUps === 1);
+  }
+});
+
+test('a draft and ideas are a reminder only when we wrote last and no visit is scheduled', async () => {
+  const from = (who: 'customer' | 'business'): Lead => ({ ...savedLead(), messages: [{ id: 'm1', from: who, text: 'Hello', sentAt: now(), attachments: [] }] });
+  const isReminder = () => question.text.includes('The business wrote last.');
+  const draft = (lead: Lead, current = '') => draftReply(lead, emptyRules(), DEFAULT_MODEL, '', current, null);
+  answer = PLAIN;
+  await draft(from('business'));
+  assert.ok(isReminder());
+  await draft(from('customer'));
+  assert.ok(!isReminder());
+  await draft({ ...from('business'), status: 'booked' });
+  assert.ok(!isReminder());
+  await draft(from('business'), 'My own text');
+  assert.ok(!isReminder());
+  answer = { first: { title: 'Вопрос', ...PLAIN } } as unknown as Answer;
+  await replyIdeas(from('business'), emptyRules(), DEFAULT_MODEL, [], null);
+  assert.ok(isReminder());
+  assert.match(question.text, /Each of the three asks a different question\.\n\nWrite the three replies/);
+});
+
 test('a reply without offers needs no second read', async () => {
   answer = PLAIN;
   await runAutopilot();
@@ -205,8 +237,8 @@ test('with Jobber down replies work as before', async () => {
 });
 
 test('with the switch off automatic replies are what they were before offers', async () => {
-  // Of the question as commit 8dcd63a asked it, without the later rule against repeating the request. Meant to change only when the prompts without offers do.
-  const BEFORE = { reply: '2e07f9c8c59c7a78', followup: 'cc8897b9ad7eb3d1' };
+  // Of the question as commit 8dcd63a asked it, without the later rules on repeating the request and easy questions; the reminder as rewritten on 2027-01-02. Meant to change only when the prompts without offers do.
+  const BEFORE = { reply: '2e07f9c8c59c7a78', followup: '70273c2fe0af5ed0' };
   switchOffers(false);
   const lead = savedLead();
   const asked: Record<string, string> = {};
