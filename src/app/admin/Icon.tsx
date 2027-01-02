@@ -14,6 +14,8 @@ const PATHS = {
   photo: 'M4 5h16v14H4zm0 11 5-5 4 4 3-3 4 4M15.5 9v.01',
   clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm0 4v4l3 2',
   pin: 'M12 21s7-6 7-11a7 7 0 0 0-14 0c0 5 7 11 7 11zm0-9v-.01',
+  undo: 'M9 6 4 11l5 5M4 11h10a5 5 0 0 1 0 10h-3',
+  message: 'M4 5h16v11H9l-5 4zM8 10.5h8',
   link: 'M9 6H5v13h13v-4M13 5h6v6m0-6-8 8',
 } as const;
 export type IconName = keyof typeof PATHS;

@@ -17,7 +17,7 @@ export const POST = (req: Request, { params }: Ctx) => adminRoute(req, async (en
   if (!lead) return bad('Лид не найден', 404);
   try {
     const done = await translateNext(lead, translations);
-    const saved = Object.keys(done).length ? await saveTranslations(env, id, done, REQUEST) : lead;
+    const saved = done ? await saveTranslations(env, id, done.texts, REQUEST, done.details) : lead;
     return saved ? NextResponse.json({ lead: saved }) : bad('Лид не найден', 404);
   } catch (e) {
     if (e instanceof AiError) return bad(e.message, UPSTREAM_FAILED);

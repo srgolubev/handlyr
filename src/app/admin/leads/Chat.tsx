@@ -48,6 +48,9 @@ export interface Suggestion {
   noSchedule?: boolean;
 }
 
+/** A reply on its way: the owner can still take it back while it waits. */
+export type Outgoing = 'waiting' | 'sending';
+
 export type LeadChange = { status?: LeadStatus; lostBy?: Lead['lostBy']; answered?: true; resend?: true; rules?: ProfileId; stopAuto?: true; read?: string; unread?: true };
 
 function Text({ text, ru, light = false }: { text: string; ru?: string; light?: boolean }) {
@@ -76,7 +79,12 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
     draft: string;
     onDraft: (text: string) => void;
     onLoad: (id: string) => Promise<Lead>;
-    onSend: (id: string, text: string) => Promise<void>;
+    /** Sends after a short wait. False when the owner took the reply back. */
+    onSend: (id: string, text: string) => Promise<boolean>;
+    outgoing?: Outgoing;
+    onTakeBack: (id: string) => void;
+    /** Keeps a wish as a rule of the business. */
+    onRule: (profile: ProfileId, rule: string) => Promise<void>;
     suggested?: Suggestion;
     onSuggest?: (id: string, wish?: string, current?: string) => Promise<void>;
     /** Replies to choose from, and what they answer. */
@@ -98,6 +106,8 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
   const [error, setError] = useState('');
   const [thinking, setThinking] = useState(false);
   const [wish, setWish] = useState('');
+  const [keep, setKeep] = useState(false);
+  const [kept, setKept] = useState('');
   /** What the AI is writing ideas for. */
   const [ideating, setIdeating] = useState('');
   /** The chat was read from Thumbtack, so the last message is known. */
@@ -146,8 +156,15 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
     if (!api?.onSuggest || thinking) return;
     setThinking(true);
     setError('');
+    setKept('');
     try {
       await api.onSuggest(l.id, request, api.draft);
+      if (keep && request.trim() && profile) {
+        // The reply is already there, so only the rule is to be repeated.
+        await api.onRule(profile, request).catch((err) => { throw new Error(`Ответ готов, но правило не сохранилось. ${(err as Error).message}`); });
+        setKept(profileName(profile));
+      }
+      setKeep(false);
       setWish('');
       setWishing(false);
     } catch (err) {
@@ -278,7 +295,10 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
   const times = visitTimes(l.times);
   const digits = normalizePhone(l.phone);
   const phone = digits.length === 10 ? formatPhone(digits) : l.phone;
-  const call = `tel:${digits.length === 10 ? `+1${digits}` : l.phone}`;
+  const number = digits.length === 10 ? `+1${digits}` : l.phone;
+  const call = `tel:${number}`;
+  const map = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(l.address)}`;
+  const outgoing = api?.outgoing;
   const own = profileOf(l);
   const choose = api?.onSuggest && (!profile || l.rules);
 
@@ -322,7 +342,11 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
               <ul className="max-h-32 overflow-y-auto pl-[21px] font-semibold text-primary-800">{times.slice(1).map((t) => <li key={t}>{t}</li>)}</ul>
             </details>
           )}
-          {l.address && <p className="flex min-w-0 items-center gap-1.5 text-neutral-600"><Icon name="pin" size={15} /><span className="min-w-0 truncate">{l.address}</span></p>}
+          {l.address && (
+            <a href={map} target="_blank" rel="noopener noreferrer" aria-label={`Открыть на карте: ${l.address}`} className="flex min-h-11 min-w-0 items-center gap-1.5 text-primary-700">
+              <Icon name="pin" size={15} /><span className="min-w-0 truncate underline underline-offset-4">{l.address}</span>
+            </a>
+          )}
           {visit && (
             <div className={unconfirmed && 'w-full'}>
               <div className="flex flex-wrap items-center gap-x-3">
@@ -364,8 +388,11 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
                     <dl className="pb-1 text-sm">
                       {l.details.map((d, i) => (
                         <div key={i} className="mb-1.5">
-                          <dt className="text-neutral-600">{d.question}</dt>
-                          <dd className="font-medium">{d.answer}</dd>
+                          <dt className="text-neutral-600">{(translate && l.detailsRu?.[d.question]) || d.question}</dt>
+                          <dd className="font-medium">
+                            {(translate && l.detailsRu?.[d.answer]) || d.answer}
+                            {translate && l.detailsRu?.[d.answer] && l.detailsRu[d.answer] !== d.answer && <span lang="en" className="block font-normal text-neutral-600">{d.answer}</span>}
+                          </dd>
                         </div>
                       ))}
                     </dl>
@@ -437,7 +464,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
         <div className="mx-auto max-w-3xl px-2 py-2">
           {error && !sheet && <p role="alert" className="px-2 pb-2 text-sm text-error">{error}</p>}
           {api ? (
-            <form onSubmit={(e) => { e.preventDefault(); atEnd.current = true; setChoosing(false); run(() => api.onSend(l.id, api.draft)); }}>
+            <form onSubmit={(e) => { e.preventDefault(); atEnd.current = true; setChoosing(false); setKept(''); if (!outgoing) run(() => api.onSend(l.id, api.draft)); }}>
               {choose && (
                 <div className="flex flex-wrap items-center gap-2 px-2 pb-2">
                   <p className="text-sm font-semibold">По чьим правилам отвечать?</p>
@@ -465,9 +492,21 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
                 {api.draft.trim() && api.suggested?.warning && <p className="px-2 pb-2 text-sm font-medium text-error">{api.suggested.warning}</p>}
                 {api.draft.trim() && api.suggested?.noSchedule && <p className="px-2 pb-2 text-sm font-medium text-error">Расписание Jobber не загрузилось, время в ответе не проверено</p>}
               </div>
-              {showIdeas && <Ideas list={ideas} loading={ideating === moment} onPick={pick} onMore={think} onHide={() => { setChoosing(false); setIdeas(false); }} />}
-              {aiReady && (wishing ? (
-                <div className="mb-2 flex items-center gap-1.5">
+              <p role="status" className={kept ? 'px-2 pb-2 text-sm text-neutral-600' : 'sr-only'}>
+                {kept && <>Правило для {kept} сохранено. <a href={`/admin/settings?business=${profile}`} className="text-primary-700 underline underline-offset-4">Все правила</a></>}
+              </p>
+              {outgoing && (
+                <div role="status" className="mb-2 flex min-h-11 items-center justify-between gap-3 overflow-hidden rounded-full bg-primary-100 pl-4 pr-1 text-sm font-semibold">
+                  {outgoing === 'waiting' ? 'Сейчас отправлю' : 'Отправляю…'}
+                  {outgoing === 'waiting' && (
+                    <button type="button" onClick={() => api.onTakeBack(l.id)} className="inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 text-primary-700"><Icon name="undo" size={18} />Отменить</button>
+                  )}
+                </div>
+              )}
+              {showIdeas && !outgoing && <Ideas list={ideas} loading={ideating === moment} onPick={pick} onMore={think} onHide={() => { setChoosing(false); setIdeas(false); }} />}
+              {aiReady && !outgoing && (wishing ? (
+                <div className="mb-2">
+                <div className="flex items-center gap-1.5">
                   <button type="button" onClick={() => setWishing(false)} aria-label="Закрыть подсказку для ИИ" className={`${ROUND} text-neutral-600`}><Icon name="close" size={20} /></button>
                   <input
                     autoFocus aria-label="Что ответить, по-русски" value={wish} onChange={(e) => setWish(e.target.value)} maxLength={1000} disabled={thinking}
@@ -479,6 +518,11 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
                   <button type="button" disabled={thinking} onClick={() => suggest(wish)} aria-label="Составить ответ" className={`${ROUND} bg-primary-100 text-primary-700 disabled:opacity-50`}>
                     <span className={thinking ? 'animate-pulse' : ''}><Icon name="spark" /></span>
                   </button>
+                </div>
+                <label className="ml-12 flex min-h-11 items-center gap-2.5 text-sm">
+                  <input type="checkbox" checked={keep} disabled={thinking} onChange={(e) => setKeep(e.target.checked)} className="size-5 shrink-0 accent-primary-700" />
+                  Запомнить как правило для {profile && profileName(profile)}
+                </label>
                 </div>
               ) : (
                 <div className="mb-2 flex flex-wrap gap-2">
@@ -492,10 +536,10 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
               ))}
               <div className="flex items-end gap-1.5">
                 <textarea
-                  aria-label="Ответ клиенту" placeholder="Сообщение клиенту" value={api.draft} onChange={(e) => { setChoosing(false); api.onDraft(e.target.value); }} rows={1} maxLength={16_000}
+                  aria-label="Ответ клиенту" placeholder="Сообщение клиенту" value={api.draft} onChange={(e) => { setChoosing(false); api.onDraft(e.target.value); }} rows={1} maxLength={16_000} readOnly={Boolean(outgoing)}
                   className="field-sizing-content max-h-40 min-h-11 min-w-0 flex-1 resize-none rounded-[22px] bg-neutral-100 px-4 py-2.5 text-base leading-6 placeholder:text-neutral-600"
                 />
-                <button disabled={busy || !api.draft.trim()} aria-label="Отправить в Thumbtack" className={`${ROUND} bg-primary-700 text-white transition-transform active:scale-90 disabled:bg-neutral-200 disabled:text-neutral-600`}><Icon name="send" /></button>
+                <button disabled={busy || Boolean(outgoing) || !api.draft.trim()} aria-label="Отправить в Thumbtack" className={`${ROUND} bg-primary-700 text-white transition-transform active:scale-90 disabled:bg-neutral-200 disabled:text-neutral-600`}><Icon name="send" /></button>
               </div>
             </form>
           ) : (
@@ -524,7 +568,8 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
         ) : (
           <div className="divide-y divide-neutral-200">
             {l.phone && <a href={call} className={ITEM}>{phone}<Icon name="phone" size={18} /></a>}
-            {l.address && <p className="py-3 text-neutral-600">{l.address}</p>}
+            {l.phone && <a href={`sms:${number}`} className={ITEM}>Написать СМС<Icon name="message" size={18} /></a>}
+            {l.address && <a href={map} target="_blank" rel="noopener noreferrer" className={`${ITEM} py-2`}>{l.address}<Icon name="pin" size={18} /></a>}
             {needsReply(l) && <button disabled={busy} onClick={() => change({ answered: true })} className={ITEM}>Я ответил</button>}
             {ACTIONS[l.status].map((a) => (
               <button key={a.to} disabled={busy} onClick={() => (api && a.to === 'lost' ? setSheet('refuse') : change({ status: a.to }))} className={ITEM}>{a.label}</button>

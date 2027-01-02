@@ -6,12 +6,13 @@ import { isBookable, lastActivity, newest, tabOf, unreadChats, unreadCount, type
 import { PROFILES, profileOf, type ProfileId } from '@/lib/admin/rules';
 import type { Booked } from '@/lib/admin/booking';
 import type { BookingForm, Said } from '@/lib/admin/bookingForm';
+import { findInLead } from '@/lib/admin/search';
 import { call } from '../api';
 import { closeNotices, showUnread } from '../push';
 import Icon from '../Icon';
 import Sheet from '../Sheet';
 import Account from './Account';
-import Chat, { type LeadChange, type Suggestion } from './Chat';
+import Chat, { type LeadChange, type Outgoing, type Suggestion } from './Chat';
 import Connection from './Connection';
 import { when } from './format';
 import type { Idea } from './Ideas';
@@ -19,8 +20,10 @@ import Import from './Import';
 import LeadCard from './LeadCard';
 import { useTranslation } from './translation';
 
-type Tab = LeadTab | 'reviews';
+type Tab = LeadTab | 'all' | 'unread' | 'reviews';
 const TABS: Record<Tab, { label: string; hint: string }> = {
+  all: { label: 'Все чаты', hint: 'Здесь будут все чаты, кроме архива.' },
+  unread: { label: 'Непрочитанные', hint: 'Всё прочитано.' },
   reply: { label: 'Ответить', hint: 'Новая заявка, или клиент написал последним.' },
   waiting: { label: 'Ждём клиента', hint: 'Вы ответили, теперь очередь клиента.' },
   booked: { label: 'Назначено', hint: 'Договорились о визите.' },
@@ -31,6 +34,10 @@ const TABS: Record<Tab, { label: string; hint: string }> = {
 };
 
 const PAGE = 50;
+/** How long a reply can be taken back. */
+const TAKE_BACK_MS = 3000;
+/** Statuses worth naming where chats of all kinds are together. */
+const NAMED: LeadTab[] = ['booked', 'done', 'lost'];
 
 export default function LeadList({ env, initial, connected, webhookUser, webhookUrl, hasKeys, authorized, canDraft, canTranslate, ready, jobber, jobberEnded, result }: {
   env: TtEnv;
@@ -54,7 +61,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   result: string;
 }) {
   const [data, setData] = useState(initial);
-  const [tab, setTab] = useState<Tab>('reply');
+  const [tab, setTab] = useState<Tab>('all');
   const [business, setBusiness] = useState<ProfileId | ''>('');
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(PAGE);
@@ -69,6 +76,10 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   const field = useRef<Record<string, string>>({});
   /** Counts replies per lead, so a suggestion that comes after a reply is dropped. */
   const sent = useRef<Record<string, number>>({});
+  /** Replies on their way, per lead. */
+  const [outgoing, setOutgoing] = useState<Record<string, Outgoing | undefined>>({});
+  /** Ends the wait of each: sends now, or not at all. */
+  const waiting = useRef(new Map<string, (go: boolean) => void>());
   const suffix = `?env=${env}`;
 
   const seen = useRef('');
@@ -141,7 +152,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   const businesses = PROFILES.filter((p) => data.leads.some((l) => profileOf(l) === p.id));
 
   const counts = useMemo(() => {
-    const n: Record<Tab, number> = { reply: 0, waiting: 0, booked: 0, done: 0, lost: 0, archived: 0, reviews: data.reviews.length };
+    const n: Record<Tab, number> = { all: 0, unread: unreadChats(leads), reply: 0, waiting: 0, booked: 0, done: 0, lost: 0, archived: 0, reviews: data.reviews.length };
     leads.forEach((l) => n[tabOf(l)]++);
     return n;
   }, [data.reviews.length, leads]);
@@ -150,12 +161,18 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
   const news = useMemo(() => new Set<Tab>(leads.filter((l) => unreadCount(l) > 0).map(tabOf)), [leads]);
 
   const q = query.trim().toLowerCase();
-  const digits = q.replace(/\D/g, '');
+  const found = useMemo(() => new Map(leads.flatMap((l) => {
+    const match = findInLead(l, q);
+    return match ? [[l.id, match] as const] : [];
+  })), [leads, q]);
   const shown = leads
-    .filter((l) => (q
-      ? `${l.name} ${l.category} ${l.address}`.toLowerCase().includes(q) || (digits.length > 2 && l.phone.replace(/\D/g, '').includes(digits))
-      : tabOf(l) === tab))
+    .filter((l) => (q ? found.has(l.id)
+      : tab === 'all' ? tabOf(l) !== 'archived'
+        // The open one stays, though opening it made it read.
+        : tab === 'unread' ? unreadCount(l) > 0 || l.id === opened?.id
+          : tabOf(l) === tab))
     .sort((a, b) => lastActivity(b).localeCompare(lastActivity(a)));
+  const mixed = tab === 'all' || tab === 'unread';
   const showReviews = !q && tab === 'reviews';
 
   const replace = useCallback((lead: Lead) => setData((d) => ({ ...d, leads: d.leads.map((l) => (l.id === lead.id ? lead : l)) })), []);
@@ -258,13 +275,51 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
     setDraft(id, idea.reply);
   }
 
-  async function send(id: string, text: string) {
-    const { lead } = await call<{ lead: Lead }>(`/api/admin/leads/${id}/messages${suffix}`, 'POST', { text });
+  const openedId = useRef('');
+  useEffect(() => { openedId.current = opened?.id ?? ''; });
+
+  /** Waits a moment first, so the owner can take the reply back. False when they did. */
+  async function send(id: string, text: string): Promise<boolean> {
+    if (waiting.current.has(id)) return false;
+    // A suggestion still being written must not replace what is being sent.
     sent.current[id] = (sent.current[id] ?? 0) + 1;
-    setDraft(id, '');
-    setSuggested((s) => ({ ...s, [id]: undefined }));
-    replace(lead);
+    setOutgoing((o) => ({ ...o, [id]: 'waiting' }));
+    try {
+      const go = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(true), TAKE_BACK_MS);
+        waiting.current.set(id, (now) => { clearTimeout(timer); resolve(now); });
+      });
+      if (!go) return false;
+      setOutgoing((o) => ({ ...o, [id]: 'sending' }));
+      const { lead } = await call<{ lead: Lead }>(`/api/admin/leads/${id}/messages${suffix}`, 'POST', { text }, true);
+      setDraft(id, '');
+      setSuggested((s) => ({ ...s, [id]: undefined }));
+      replace(lead);
+      return true;
+    } catch (err) {
+      // The chat shows it itself, unless the owner has left it in the meantime.
+      if (openedId.current !== id) setNotice(`${data.leads.find((l) => l.id === id)?.name ?? 'Клиент'}, ответ не отправился как обычно. ${(err as Error).message}`);
+      throw err;
+    } finally {
+      waiting.current.delete(id);
+      setOutgoing((o) => ({ ...o, [id]: undefined }));
+    }
   }
+
+  // A phone stops the page when it is put away, so what is waiting leaves at once.
+  useEffect(() => {
+    const all = waiting.current;
+    const leave = () => { if (document.hidden) all.forEach((end) => end(true)); };
+    const close = () => all.forEach((end) => end(true));
+    document.addEventListener('visibilitychange', leave);
+    window.addEventListener('pagehide', close);
+    return () => {
+      document.removeEventListener('visibilitychange', leave);
+      window.removeEventListener('pagehide', close);
+    };
+  }, []);
+
+  const keepRule = async (profile: ProfileId, rule: string) => { await call('/api/admin/settings', 'POST', { profile, rule }); };
 
   /** Pressing again is always safe: the site checks first what was already done. */
   async function book(id: string, form: BookingForm, seen: string, read: string, said?: Said): Promise<Booked> {
@@ -315,7 +370,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
             <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center"><Icon name="search" size={18} /></span>
             <input
               type="search" value={query} onChange={(e) => { setQuery(e.target.value); setLimit(PAGE); }}
-              placeholder="Имя, телефон или услуга" aria-label="Найти по имени, телефону, услуге"
+              placeholder="Имя, телефон или слова из чата" aria-label="Найти по имени, телефону, услуге или переписке"
               className="min-h-11 w-full rounded-full bg-neutral-100 pl-10 pr-4 text-base text-text-dark placeholder:text-neutral-600"
             />
           </div>
@@ -343,7 +398,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
                   }}
                   className={`min-h-11 shrink-0 rounded-full px-4 text-sm font-semibold ${active ? 'bg-primary-800 text-white' : 'text-neutral-600 hover:bg-neutral-100'}`}
                 >
-                  {TABS[t].label}{counts[t] > 0 && <span className={active ? 'text-primary-200' : t === 'reply' ? 'text-accent-700' : ''}> {counts[t]}</span>}
+                  {TABS[t].label}{counts[t] > 0 && <span className={active ? 'text-primary-200' : t === 'reply' || t === 'unread' ? 'text-accent-700' : ''}> {counts[t]}</span>}
                   {t !== 'reply' && news.has(t) && <span role="img" aria-label="Есть непрочитанные" className="unread ml-1.5 inline-block size-2 rounded-full align-middle" />}
                 </button>
               );
@@ -371,7 +426,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
               ))
               : shown.slice(0, limit).map((l) => (
                 <LeadCard
-                  key={l.id} lead={l} statusLabel={q ? TABS[tabOf(l)].label : ''} translated={translated} selected={l.id === opened?.id}
+                  key={l.id} lead={l} statusLabel={q || (mixed && NAMED.includes(tabOf(l))) ? TABS[tabOf(l)].label : ''} badge={Boolean(q) || mixed} found={found.get(l.id)?.snippet} translated={translated} selected={l.id === opened?.id}
                   showBusiness={businesses.length > 1 && !business} href={hrefOf(l.id)} onOpen={() => openChat(l.id)}
                 />
               ))}
@@ -392,6 +447,7 @@ export default function LeadList({ env, initial, connected, webhookUser, webhook
           onTranslate={canTranslate ? translate : undefined}
           api={authorized ? {
             draft: drafts[opened.id] ?? '', onDraft: (text) => setDraft(opened.id, text), onLoad: loadHistory, onSend: send,
+            outgoing: outgoing[opened.id], onTakeBack: (id) => waiting.current.get(id)?.(false), onRule: keepRule,
             suggested: suggested[opened.id], onSuggest: canDraft ? suggest : undefined, ready,
             ideas: ideas[opened.id], onIdeas: findIdeas, onPick: pick,
           } : undefined}

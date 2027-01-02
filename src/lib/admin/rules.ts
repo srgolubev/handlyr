@@ -33,6 +33,26 @@ export function parseRules(v: unknown): Rules | null {
   return Object.fromEntries(fields.map(([f, text]) => [f, (text as string).trim()])) as Rules;
 }
 
+/** Above the rules the owner kept while answering in a chat. */
+const FROM_CHATS = 'ПРАВИЛА ИЗ ЧАТОВ:';
+
+/** Adds the owner's wish to the main instruction. Null when there is no room left. */
+export function withRule(rules: Rules, text: string): Rules | null {
+  const line = `- ${text.replace(/\s+/g, ' ').trim()}`;
+  const lines = rules.how.split('\n');
+  if (line === '- ' || lines.includes(line)) return rules;
+  const at = lines.indexOf(FROM_CHATS);
+  if (at < 0) lines.push('', FROM_CHATS, line);
+  else {
+    // After the last one of the list, whatever the owner wrote below it.
+    let end = at + 1;
+    while (lines[end]?.startsWith('- ')) end++;
+    lines.splice(end, 0, line);
+  }
+  const how = lines.join('\n').trim();
+  return how.length > RULE_MAX ? null : { ...rules, how };
+}
+
 export const emptyRules = (): Rules => ({ how: '', prices: '', notOffered: '', decline: '', facts: '' });
 
 /** Without the main instruction Claude would have to guess how the business works. */

@@ -1,11 +1,12 @@
-/** Calls the admin API. Throws an Error whose message can be shown as is. */
-export async function call<T>(url: string, method: string, body: unknown = {}): Promise<T> {
+/** Calls the admin API. `keepalive` finishes the request even when the page is closed. Throws an Error whose message can be shown as is. */
+export async function call<T>(url: string, method: string, body: unknown = {}, keepalive = false): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, {
       method,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      keepalive,
     });
   } catch {
     throw new Error('Нет связи с сайтом. Изменение не сохранено');

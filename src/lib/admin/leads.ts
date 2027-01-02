@@ -99,6 +99,8 @@ export interface Lead {
   descriptionRu?: string;
   address: string;
   details: { question: string; answer: string }[];
+  /** Russian translations of the questions and answers, by the original text. */
+  detailsRu?: Record<string, string>;
   /** Times the customer proposed or booked: ISO start and, when known, end. */
   times: { start: string; end: string }[];
   attachments: Attachment[];
@@ -170,7 +172,7 @@ export interface LeadData {
 export const emptyLeadData = (): LeadData => ({ leads: [], reviews: [], lastEventAt: '' });
 
 export type LeadEvent =
-  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt' | 'statusAt' | 'lostBy' | 'unsent' | 'rules' | 'descriptionRu' | 'trial' | 'auto' | 'booking' | 'readAt' | 'markedUnread'> }
+  | { kind: 'lead'; lead: Omit<Lead, 'messages' | 'status' | 'answeredAt' | 'statusAt' | 'lostBy' | 'unsent' | 'rules' | 'descriptionRu' | 'detailsRu' | 'trial' | 'auto' | 'booking' | 'readAt' | 'markedUnread'> }
   | { kind: 'message'; leadId: string; name: string; message: Message }
   | { kind: 'review'; review: Review }
   | { kind: 'ignored' };
@@ -374,9 +376,16 @@ export function markRead(l: Lead, upTo: string): Lead {
   return { ...l, readAt: latest([l.readAt ?? '', upTo < end ? upTo : end]), markedUnread: undefined };
 }
 
+/** Questions and answers of the request without a translation. Numbers and ZIP codes don't need one. */
+export const untranslatedDetails = (l: Lead): string[] =>
+  [...new Set(l.details.flatMap((d) => [d.question, d.answer]))].filter((t) => /\p{L}/u.test(t) && l.detailsRu?.[t] === undefined);
+
 /** Customer and own texts that have no translation yet. */
 export const untranslated = (l: Lead): number =>
-  l.messages.filter((m) => m.text && m.ru === undefined).length + (l.description && l.descriptionRu === undefined ? 1 : 0);
+  l.messages.filter((m) => m.text && m.ru === undefined).length + (l.description && l.descriptionRu === undefined ? 1 : 0) + untranslatedDetails(l).length;
+
+/** Nobody from the business has written to this customer yet. */
+export const isNewRequest = (l: Lead): boolean => l.status === 'open' && needsReply(l) && !l.messages.some((m) => m.from === 'business');
 
 export type LeadTab = 'reply' | 'waiting' | 'booked' | 'done' | 'lost' | 'archived';
 export function tabOf(l: Lead): LeadTab {

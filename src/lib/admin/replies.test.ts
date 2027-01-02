@@ -395,7 +395,15 @@ test('the address and phone in our confirmation are not given to the AI', async 
   assert.match(question.text, /Time: 10 AM/);
   isClean();
   answer = { translations: [{ id: '1', russian: 'Запись подтверждена.' }] } as unknown as Answer;
-  assert.deepEqual(await translateNext(lead, DEFAULT_MODEL), { m1: 'Запись подтверждена.\nАдрес: 5 Example St, Testville, NY 11201\nТелефон: (212) 555-0142' });
+  assert.deepEqual(await translateNext(lead, DEFAULT_MODEL), { texts: { m1: 'Запись подтверждена.\nАдрес: 5 Example St, Testville, NY 11201\nТелефон: (212) 555-0142' }, details: {} });
   assert.match(question.text, /Time: 10 AM/);
   isClean();
+});
+
+test('questions and answers of the request are translated with the chat and kept by their text', async () => {
+  const lead: Lead = { ...savedLead(), description: '', details: [{ question: 'Wall type', answer: 'Brick' }, { question: 'How many?', answer: '2' }], messages: [] };
+  answer = { translations: [{ id: '1', russian: 'Тип стены' }, { id: '2', russian: 'Кирпич' }, { id: '3', russian: 'Сколько?' }] } as unknown as Answer;
+  const done = await translateNext(lead, DEFAULT_MODEL);
+  assert.deepEqual(done, { texts: {}, details: { 'Wall type': 'Тип стены', Brick: 'Кирпич', 'How many?': 'Сколько?' } });
+  assert.equal(await translateNext({ ...lead, detailsRu: done!.details }, DEFAULT_MODEL), null);
 });

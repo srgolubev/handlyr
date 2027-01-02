@@ -94,10 +94,11 @@ export function editLead(env: TtEnv, id: string, edit: (lead: Lead) => Lead): Pr
 }
 
 /** Keeps translations by message id; `REQUEST` in translate.ts is the request itself. */
-export const saveTranslations = (env: TtEnv, id: string, done: Record<string, string>, requestKey: string) =>
+export const saveTranslations = (env: TtEnv, id: string, done: Record<string, string>, requestKey: string, details: Record<string, string> = {}) =>
   editLead(env, id, (lead) => ({
     ...lead,
     descriptionRu: done[requestKey] ?? lead.descriptionRu,
+    ...(Object.keys(details).length > 0 && { detailsRu: { ...lead.detailsRu, ...details } }),
     messages: lead.messages.map((m) => (m.id in done ? { ...m, ru: done[m.id] } : m)),
   }));
 

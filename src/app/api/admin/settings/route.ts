@@ -3,7 +3,7 @@ import { refuse } from '@/lib/admin/auth';
 import { isReady, parseRules, profileOf, PROFILES } from '@/lib/admin/rules';
 import { hasClaude } from '@/lib/admin/claude';
 import { stopAutoFor } from '@/lib/admin/leadStore';
-import { readSettings, saveRules, setAuto, setTrial } from '@/lib/admin/settingsStore';
+import { addRule, readSettings, saveRules, setAuto, setTrial } from '@/lib/admin/settingsStore';
 import { isAuthorized } from '@/lib/admin/thumbtackApi';
 
 const bad = (error: string) => NextResponse.json({ error }, { status: 400 });
@@ -16,6 +16,18 @@ export async function PUT(req: Request) {
   const rules = parseRules(body?.rules);
   if (!profile || !rules) return bad('Неверные данные или слишком длинный текст');
   return NextResponse.json({ saved: await saveRules(profile.id, rules) });
+}
+
+/** Keeps a wish from a chat as a rule of this business. */
+export async function POST(req: Request) {
+  const no = await refuse(req);
+  if (no) return no;
+  const body = await req.json().catch(() => null);
+  const profile = PROFILES.find((p) => p.id === body?.profile);
+  const rule = typeof body?.rule === 'string' ? body.rule.trim() : '';
+  if (!profile || !rule || rule.length > 1000) return bad('Неверные данные');
+  if (!(await addRule(profile.id, rule))) return bad('В правилах нет места. Сократите их в настройках');
+  return NextResponse.json({ ok: true });
 }
 
 /** Switches trial mode or automatic replies for one business. */
