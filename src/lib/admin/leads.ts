@@ -36,7 +36,7 @@ export interface Trial {
 
 export interface AutoEntry {
   at: string;
-  kind: 'reply' | 'followup' | 'stopped';
+  kind: 'reply' | 'followup' | 'stopped' | 'owner';
   /** Why it stopped, for the owner. */
   note?: string;
 }
@@ -55,8 +55,12 @@ export interface Auto {
   sending?: string;
   /** Failed attempts in a row. */
   tries?: number;
-  /** Over for this customer. */
+  /** Over for this customer, until the owner writes to them. */
   stopped?: boolean;
+  /** The owner answers here. The AI only reminds a customer who went quiet. */
+  remindOnly?: true;
+  /** The owner switched the AI off in this chat. Nothing brings it back. */
+  off?: true;
   /** Since when the owner has to take over. */
   handoffAt?: string;
   log: AutoEntry[];
@@ -327,7 +331,7 @@ export const isAutoSent = (l: Lead, m: Message) =>
   m.from === 'business' && Boolean(l.auto?.sent.some((s) => s.id === m.id || s.text === m.text.trim()));
 
 export const autoEntryText = (e: AutoEntry) => (
-  e.kind === 'reply' ? 'ИИ ответил клиенту.' : e.kind === 'followup' ? 'ИИ отправил напоминание.' : `ИИ остановился. ${e.note ?? ''}`.trim()
+  e.kind === 'reply' ? 'ИИ ответил клиенту.' : e.kind === 'followup' ? 'ИИ отправил напоминание.' : e.kind === 'owner' ? 'Вы ответили сами. ИИ только напомнит, если клиент замолчит.' : `ИИ остановился. ${e.note ?? ''}`.trim()
 );
 
 /** Ends automatic replies to this customer. `handoff` puts the lead among the ones to answer. */
@@ -341,6 +345,42 @@ export function stopAuto(l: Lead, note: string, handoff = false): Lead {
       handoffAt: handoff ? at : undefined, log: [...l.auto.log, { at, kind: 'stopped', note }],
     },
   };
+}
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+/** After our last message, then after the first reminder. */
+const FOLLOW_UPS = [2 * HOUR, 24 * HOUR];
+const nyHour = (ms: number) => Number(new Date(ms).toLocaleString('en-US', { timeZone: 'America/New_York', hour: 'numeric', hourCycle: 'h23' }));
+/** Reminders wait for the day: 8 AM to 10 PM in New York. */
+function daytime(ms: number): number {
+  let t = ms;
+  while (nyHour(t) < 8 || nyHour(t) >= 22) t += 5 * MINUTE;
+  return t;
+}
+/** When to remind of a message sent `from`, with `done` reminders behind. Missing when there were enough. */
+export const nextFollowUp = (done: number, from: number, wait = FOLLOW_UPS[done]): string | undefined =>
+  (done < FOLLOW_UPS.length ? new Date(daytime(from + wait)).toISOString() : undefined);
+
+/** When to remind in a chat where the owner answers. Missing while the customer's word is the last. */
+export function ownReminder(l: Lead): string | undefined {
+  const last = l.messages.at(-1);
+  if (!l.auto || last?.from !== 'business') return undefined;
+  return nextFollowUp(l.auto.followUps, Date.parse(last.sentAt), isAutoSent(l, last) ? undefined : FOLLOW_UPS[0]);
+}
+
+/** The owner wrote to the customer. From now on the AI only reminds. Call it with the message already in the chat. */
+export function ownerWrote(l: Lead): Lead {
+  const { auto } = l;
+  if (!auto || auto.off || l.status !== 'open' || l.booking || l.slotBooked || auto.followUps >= FOLLOW_UPS.length) return stopAuto(l, 'Вы ответили сами.');
+  const next: Lead = {
+    ...l,
+    auto: {
+      ...auto, stopped: undefined, remindOnly: true, handoffAt: undefined, replyAt: undefined, tries: undefined,
+      log: auto.remindOnly && !auto.stopped ? auto.log : [...auto.log, { at: new Date().toISOString(), kind: 'owner' }],
+    },
+  };
+  return { ...next, auto: { ...next.auto!, followUpAt: ownReminder(next) } };
 }
 
 /** True when the customer wrote last, or the AI left the rest to the owner. Also for closed leads: they may come back. */

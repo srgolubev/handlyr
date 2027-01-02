@@ -208,7 +208,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
   }
 
   // Once for every customer's message, unless the AI is about to answer by itself.
-  const wantsIdeas = loaded && ideasOn && aiReady && !api?.draft.trim() && !ideas.length && needsReply(l) && !(l.auto && !l.auto.stopped);
+  const wantsIdeas = loaded && ideasOn && aiReady && !api?.draft.trim() && !ideas.length && needsReply(l) && !(l.auto && !l.auto.stopped && !l.auto.remindOnly);
   useEffect(() => {
     if (wantsIdeas && askedFor.current !== moment) think();
   });
@@ -440,7 +440,7 @@ export default function Chat({ lead: l, statusLabel, onBack, onUpdate, onUnread,
             <section aria-label="Автоответы" className={SERVICE}>
               {l.auto.stopped ? autoEntryText(l.auto.log.at(-1)!)
                 : l.auto.replyAt ? 'ИИ готовит ответ.'
-                  : l.auto.followUpAt ? `ИИ ждёт клиента. Напоминание ${when(l.auto.followUpAt)}.` : 'ИИ ждёт клиента.'}
+                  : l.auto.followUpAt ? `ИИ ждёт клиента. Напоминание ${when(l.auto.followUpAt)}.` : l.auto.remindOnly ? 'Отвечаете вы. ИИ только напомнит, если клиент замолчит.' : 'ИИ ждёт клиента.'}
               {!l.auto.stopped && <button disabled={busy} onClick={() => run(() => onUpdate(l.id, { stopAuto: true }))} className="block min-h-11 w-full font-semibold text-primary-700 disabled:opacity-50">Остановить ИИ в этом чате</button>}
             </section>
           )}

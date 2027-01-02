@@ -6,7 +6,7 @@ import { hasClaude } from './claude';
 import { reread } from './conversation';
 import { decide } from './draft';
 import { editLead, readLeads } from './leadStore';
-import { isAutoSent, mergeMessages, stopAuto, type Auto, type Lead, type LeadEvent, type TtEnv } from './leads';
+import { isAutoSent, mergeMessages, nextFollowUp, ownerWrote, ownReminder, stopAuto, type Auto, type Lead, type LeadEvent, type TtEnv } from './leads';
 import { notifyHandoff } from './notify';
 import { takenFlaw } from './offer';
 import { isReady, profileOf, rulesFor, type Rules } from './rules';
@@ -23,8 +23,6 @@ const ENV: TtEnv = 'production';
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const MAX_REPLIES = 2;
-/** After our last message, then after the first reminder. */
-const FOLLOW_UPS = [2 * HOUR, 24 * HOUR];
 /** Customers often write several messages in a row. */
 const QUIET = 30_000;
 const LATEST_REPLY = HOUR;
@@ -36,19 +34,11 @@ const DAY_LIMIT = 40;
 const iso = (ms: number) => new Date(ms).toISOString();
 const past = (at: string | undefined) => at !== undefined && Date.parse(at) <= Date.now();
 
-const nyHour = (ms: number) => Number(new Date(ms).toLocaleString('en-US', { timeZone: 'America/New_York', hour: 'numeric', hourCycle: 'h23' }));
-/** Reminders wait for the day: 8 AM to 10 PM in New York. */
-function daytime(ms: number): number {
-  let t = ms;
-  while (nyHour(t) < 8 || nyHour(t) >= 22) t += 5 * MINUTE;
-  return t;
-}
-const nextFollowUp = (done: number) => (done < FOLLOW_UPS.length ? iso(daytime(Date.now() + FOLLOW_UPS[done])) : undefined);
-
 const change = (id: string, edit: (auto: Auto, lead: Lead) => Partial<Auto>) =>
   editLead(ENV, id, (l) => (l.auto && !l.auto.stopped ? { ...l, auto: { ...l.auto, ...edit(l.auto, l) } } : l));
 async function stop(id: string, note: string, handoff = true): Promise<void> {
-  const lead = await editLead(ENV, id, (l) => stopAuto(l, note, handoff));
+  // Where the owner answers, there is nothing to hand over, except a message that may not have left.
+  const lead = await editLead(ENV, id, (l) => stopAuto(l, note, handoff && (!l.auto?.remindOnly || Boolean(l.auto.sending))));
   // Not awaited: a slow notification service must not hold up the next customer.
   if (lead) void notifyHandoff(lead);
 }
@@ -56,8 +46,12 @@ async function stop(id: string, note: string, handoff = true): Promise<void> {
 /** Plans what follows from a webhook event. True when automatic replies are on for this lead's business. */
 export async function planReply(env: TtEnv, event: LeadEvent): Promise<boolean> {
   if (env !== ENV) return false;
+  if (event.kind === 'message' && event.message.from === 'business') {
+    // Written in the Thumbtack app. Our own messages come back here too.
+    await editLead(ENV, event.leadId, (l) => (l.auto && !l.auto.sending && l.messages.at(-1)?.id === event.message.id && !isAutoSent(l, event.message) ? ownerWrote(l) : l));
+  }
   if (event.kind === 'message' && event.message.from === 'customer') {
-    await change(event.leadId, (a) => (a.seen.includes(event.message.id) ? {} : { replyAt: a.replyAt && past(a.replyAt) ? a.replyAt : iso(Date.now() + QUIET), followUpAt: undefined }));
+    await change(event.leadId, (a) => (a.remindOnly ? { followUpAt: undefined } : a.seen.includes(event.message.id) ? {} : { replyAt: a.replyAt && past(a.replyAt) ? a.replyAt : iso(Date.now() + QUIET), followUpAt: undefined }));
   }
   if (event.kind !== 'lead') return false;
   const settings = await readSettings();
@@ -93,10 +87,12 @@ function obstacle(lead: Lead): string {
   if (lead.status !== 'open') return 'Заявка уже не в работе.';
   if (lead.booking) return 'Заявка записывается в Jobber.';
   if (lead.slotBooked) return 'Клиент сам записался на время. Подтвердите его.';
-  if (lead.answeredAt) return 'Вы уже ответили.';
-  if (lead.messages.some((m) => m.from === 'business' && !isAutoSent(lead, m))) return 'В чате уже ответили вы или другой сервис.';
+  if (lead.answeredAt && !lead.auto?.remindOnly) return 'Вы уже ответили.';
   return '';
 }
+
+/** The owner wrote in the chat, and the AI doesn't know it yet. */
+const ownerSpoke = (l: Lead) => !l.auto?.remindOnly && l.messages.some((m) => m.from === 'business' && !isAutoSent(l, m));
 
 /** The owner's switch for times in automatic replies. Off when it can't be read: a reply works without them. */
 const mayOffer = () => readSchedule().then((s) => s.autoOffers, () => false);
@@ -105,7 +101,7 @@ const fromCustomer = (l: Lead) => l.messages.filter((m) => m.from === 'customer'
 
 async function sentToday(): Promise<number> {
   const dayAgo = iso(Date.now() - 24 * HOUR);
-  return (await readLeads(ENV)).leads.flatMap((l) => l.auto?.log ?? []).filter((e) => e.kind !== 'stopped' && e.at > dayAgo).length;
+  return (await readLeads(ENV)).leads.flatMap((l) => l.auto?.log ?? []).filter((e) => (e.kind === 'reply' || e.kind === 'followup') && e.at > dayAgo).length;
 }
 
 async function step(id: string, kind: Kind, due: string): Promise<void> {
@@ -116,15 +112,22 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
   if (!lead?.auto || lead.auto.stopped) return;
   const blocked = obstacle(lead);
   if (blocked) return stop(id, blocked, Boolean(lead.slotBooked));
+  if (ownerSpoke(lead)) return void (await editLead(ENV, id, ownerWrote));
+  const { remindOnly } = lead.auto;
+  if (remindOnly) {
+    // Somebody may have written since this reminder was planned.
+    const at = ownReminder(lead);
+    if (!past(at)) return void (await change(id, (_, l) => ({ replyAt: undefined, followUpAt: ownReminder(l) })));
+  }
   const rules = await permission(lead);
   if (typeof rules === 'string') return stop(id, rules);
 
   const known = fromCustomer(lead);
   const news = known.some((m) => !lead.auto!.seen.includes(m));
   // The customer answered, but the event about it hasn't come.
-  if (kind === 'followup' && news) return void (await change(id, () => ({ replyAt: iso(Date.now()), followUpAt: undefined })));
+  if (kind === 'followup' && news && !remindOnly) return void (await change(id, () => ({ replyAt: iso(Date.now()), followUpAt: undefined })));
   if (kind === 'reply' && !news && lead.auto.replies > 0) {
-    return void (await change(id, (a) => ({ replyAt: undefined, followUpAt: a.followUpAt ?? nextFollowUp(a.followUps) })));
+    return void (await change(id, (a) => ({ replyAt: undefined, followUpAt: a.followUpAt ?? nextFollowUp(a.followUps, Date.now()) })));
   }
   if (kind === 'reply' && lead.auto.replies >= MAX_REPLIES) return stop(id, 'ИИ уже ответил два раза. Дальше отвечайте сами.');
   if ((await sentToday()) >= DAY_LIMIT) return stop(id, `За сутки ушло ${DAY_LIMIT} автоматических сообщений. Проверьте чаты.`);
@@ -138,8 +141,9 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
   if (!latest?.auto || latest.auto.stopped) return;
   const changed = obstacle(latest);
   if (changed) return stop(id, changed, Boolean(latest.slotBooked));
-  const wrote = (l: Lead) => fromCustomer(l).length !== known.length;
-  const later = () => ({ replyAt: iso(Date.now() + QUIET), followUpAt: undefined });
+  if (ownerSpoke(latest)) return void (await editLead(ENV, id, ownerWrote));
+  const wrote = (l: Lead) => (remindOnly ? l.messages.at(-1)?.id !== lead.messages.at(-1)?.id : fromCustomer(l).length !== known.length);
+  const later = (_?: Auto, l?: Lead) => (remindOnly ? { followUpAt: l && ownReminder(l) } : { replyAt: iso(Date.now() + QUIET), followUpAt: undefined });
   if (wrote(latest)) return void (await change(id, later));
   // A time may have been taken meanwhile. Before the last question: nothing slow may come between it and sending.
   const taken = offers.length > 0 && takenFlaw(offers, await freeTimes(latest));
@@ -151,8 +155,8 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
   // Written down first: after a crash it must not go out a second time.
   let mine = false;
   await change(id, (a, l) => {
-    if (a.sending || obstacle(l)) return {};
-    if (wrote(l)) return later();
+    if (a.sending || obstacle(l) || ownerSpoke(l) || a.remindOnly !== remindOnly) return {};
+    if (wrote(l)) return later(a, l);
     mine = true;
     return { sending: iso(Date.now()) };
   });
@@ -178,8 +182,8 @@ async function step(id: string, kind: Kind, due: string): Promise<void> {
         ...l.auto, replies, followUps, seen: known, sent: [...l.auto.sent, { id: message?.id ?? '', text: reply }],
         sending: undefined, tries: undefined,
         // The customer may have written in the meantime.
-        replyAt: over || !newer ? undefined : iso(Date.now() + QUIET),
-        followUpAt: over || newer ? undefined : nextFollowUp(followUps),
+        replyAt: over || !newer || l.auto.remindOnly ? undefined : iso(Date.now() + QUIET),
+        followUpAt: over || newer ? undefined : nextFollowUp(followUps, Date.now()),
         log: [...l.auto.log, { at, kind }],
       },
     };
@@ -194,7 +198,7 @@ async function failed(id: string, e: unknown): Promise<void> {
   const lead = await editLead(ENV, id, (l) => {
     if (!l.auto || l.auto.stopped) return l;
     const tries = (l.auto.tries ?? 0) + 1;
-    if (l.auto.sending || tries >= MAX_TRIES) return stopAuto(l, `Ответ не отправлен. ${note}.`, true);
+    if (l.auto.sending || tries >= MAX_TRIES) return stopAuto(l, `Ответ не отправлен. ${note}.`, !l.auto.remindOnly || Boolean(l.auto.sending));
     const again = iso(Date.now() + 2 * MINUTE);
     return { ...l, auto: { ...l.auto, tries, ...(l.auto.replyAt ? { replyAt: again } : { followUpAt: again }) } };
   });

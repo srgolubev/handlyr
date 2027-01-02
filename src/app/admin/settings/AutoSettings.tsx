@@ -43,7 +43,8 @@ export default function AutoSettings({ profile, saved, ready, working, journal, 
       <h2 id="auto-title" className="font-heading text-lg font-bold">Автоответы: {since ? 'включены' : 'выключены'}</h2>
       {since && <p className="text-sm text-neutral-600">С {when(since)}. Более старые заявки ИИ не трогает.</p>}
       <p className="mt-1 text-sm text-neutral-600">ИИ сам отвечает на новые заявки {name}. Одному клиенту он пишет не больше двух ответов и двух напоминаний: через 2 часа и ещё через сутки, с 8 до 22.</p>
-      <p className="mt-1 text-sm text-neutral-600">ИИ остановится и передаст заявку вам, если вы ответили сами, клиент отказался, договаривается о времени или вопрос не описан в настройках.</p>
+      <p className="mt-1 text-sm text-neutral-600">ИИ остановится и передаст заявку вам, если клиент отказался, договаривается о времени или вопрос не описан в настройках.</p>
+      <p className="mt-1 text-sm text-neutral-600">Если вы написали клиенту сами, дальше отвечаете вы, а ИИ только напомнит, когда клиент замолчит. Отключить это можно в самом чате.</p>
       {since ? (
         <button type="button" disabled={busy} onClick={() => turn(false)} className="btn btn-md btn-outline-dark mt-3 w-full disabled:opacity-50">Выключить</button>
       ) : asking ? (

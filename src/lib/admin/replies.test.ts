@@ -220,6 +220,100 @@ test('a draft and ideas are a reminder only when we wrote last and no visit is s
   assert.match(question.text, /Each of the three asks a different question\.\n\nWrite the three replies/);
 });
 
+const HOUR = 3600_000;
+const at = (ms: number) => new Date(NOW + ms).toISOString();
+const say = (from: 'customer' | 'business', text: string, ms: number) => ({ id: `${from}${ms}`, from, text, sentAt: at(ms), attachments: [] });
+const put = (lead: Lead) => save('thumbtack.json', { leads: [lead], reviews: [], lastEventAt: '' });
+
+test('after the owner writes the AI only reminds, twice at most', async () => {
+  const { updateLead } = await import('./leadStore');
+  const { planReply } = await import('./autopilot');
+  const lead = savedLead();
+  // Also when the AI had already handed the chat over.
+  put({ ...lead, auto: { ...lead.auto!, replyAt: undefined, stopped: true, handoffAt: now() } });
+  await updateLead('production', '1', { answered: true, wrote: true, messages: [say('business', 'Does Tuesday work?', 0)] });
+  assert.equal(savedLead().auto?.followUpAt, at(2 * HOUR));
+  assert.ok(!savedLead().auto?.stopped && !savedLead().auto?.handoffAt);
+  answer = { ...PLAIN, reply: 'Does that time still work for you?' };
+  await runAutopilot();
+  assert.deepEqual(sent, []);
+  mock.timers.setTime(NOW + 2 * HOUR);
+  await runAutopilot();
+  assert.deepEqual(sent, [answer.reply]);
+  assert.match(question.text, /The owner has written in this chat in person/);
+  // The customer answers: that is for the owner.
+  const event = { kind: 'message', leadId: '1', name: '', message: say('customer', 'Yes', 3 * HOUR) } as const;
+  const { saveEvent } = await import('./leadStore');
+  await saveEvent('production', event);
+  await planReply('production', event);
+  mock.timers.setTime(NOW + 30 * HOUR);
+  await runAutopilot();
+  assert.equal(sent.length, 1);
+  // The second reminder is the last, also if the owner writes again.
+  await updateLead('production', '1', { answered: true, wrote: true, messages: [say('business', 'What is the address?', 30 * HOUR)] });
+  assert.equal(savedLead().auto?.followUpAt, at(32 * HOUR));
+  mock.timers.setTime(NOW + 32 * HOUR);
+  await runAutopilot();
+  assert.equal(sent.length, 2);
+  assert.match(question.text, /this is the last/);
+  assert.equal(savedLead().auto?.followUpAt, undefined);
+  await updateLead('production', '1', { answered: true, wrote: true, messages: [say('business', 'Hello?', 33 * HOUR)] });
+  assert.ok(savedLead().auto?.stopped);
+});
+
+test('no reminder after the owner when the AI was switched off, a visit is booked or the chat is marked answered', async () => {
+  const { updateLead } = await import('./leadStore');
+  const lead = savedLead();
+  const message = say('business', 'Does Tuesday work?', 0);
+  for (const other of [{ auto: { ...lead.auto!, stopped: true, off: true as const } }, { status: 'booked' as const }, { booking: { at: now() } }]) {
+    put({ ...lead, ...other });
+    await updateLead('production', '1', { answered: true, wrote: true, messages: [message] });
+    assert.ok(savedLead().auto?.stopped);
+  }
+  put(lead);
+  await updateLead('production', '1', { answered: true });
+  assert.ok(savedLead().auto?.stopped);
+});
+
+test('a message from the Thumbtack app also leaves only reminders, and silence of the AI needs no owner', async () => {
+  const { planReply } = await import('./autopilot');
+  const lead = savedLead();
+  const message = say('business', 'No, I have no COI', 0);
+  put({ ...lead, messages: [message] });
+  await planReply('production', { kind: 'message', leadId: '1', name: '', message });
+  assert.ok(savedLead().auto?.remindOnly);
+  // Found only when a planned reply came due.
+  put({ ...lead, messages: [message] });
+  await runAutopilot();
+  assert.deepEqual([sent, savedLead().auto?.followUpAt], [[], at(2 * HOUR)]);
+  mock.timers.setTime(NOW + 2 * HOUR);
+  answer = { ...PLAIN, send: false, finished: true, reason: 'Напоминать не о чем.' } as Answer;
+  await runAutopilot();
+  assert.deepEqual(sent, []);
+  assert.ok(savedLead().auto?.stopped && !savedLead().auto?.handoffAt);
+  // Our own message coming back doesn't look like the owner's.
+  put({ ...lead, messages: [message], auto: { ...lead.auto!, sent: [{ id: message.id, text: message.text }] } });
+  await planReply('production', { kind: 'message', leadId: '1', name: '', message });
+  assert.ok(!savedLead().auto?.remindOnly);
+});
+
+test('the owner writing while a reminder is being written puts it off', async () => {
+  const lead = savedLead();
+  put({ ...lead, messages: [say('business', 'Does Tuesday work?', -2 * HOUR)], auto: { ...lead.auto!, replyAt: undefined, remindOnly: true, followUpAt: now() } });
+  const fake = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const response = await fake(input, init);
+    if (String(input instanceof Request ? input.url : input).startsWith('https://api.anthropic.com/')) {
+      const l = savedLead();
+      put({ ...l, messages: [...l.messages, say('business', 'Or Friday?', 0)] });
+    }
+    return response;
+  };
+  answer = PLAIN;
+  await runAutopilot();
+  assert.deepEqual([sent, savedLead().auto?.followUpAt], [[], at(2 * HOUR)]);
+});
+
 test('a reply without offers needs no second read', async () => {
   answer = PLAIN;
   await runAutopilot();

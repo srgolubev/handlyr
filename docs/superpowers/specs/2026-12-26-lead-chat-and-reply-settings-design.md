@@ -71,3 +71,12 @@ The owner, 2026-12-26: replies that repeat the job, furniture models and the lik
 ## Today and tomorrow
 
 Asked for on 2026-12-26. In offered times the code writes "today" and "tomorrow" by New York time, other days with their date. Reply ideas are made anew after midnight.
+
+## Reminders after the owner's messages
+
+Asked for on 2027-01-02. Before, any message from the owner ended the automatic replies and the reminders with them.
+
+- Once the owner writes to a customer whose lead came while automatic replies were on, the AI no longer answers there, it only reminds: 2 hours after the owner's message, then 24 hours after the first reminder, by the same hours and limits (2 per customer in all).
+- It keeps silent when the owner's message needs no answer. Nothing is handed over then.
+- "Остановить ИИ в этом чате", a changed status and a booked visit still end it. Stopped by that button, it never comes back.
+- Reminders and questions are written to be easy to answer: one specific question, never "just checking in".

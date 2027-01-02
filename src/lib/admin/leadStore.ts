@@ -2,7 +2,7 @@ import 'server-only';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { jsonFile } from './jsonFile';
 import {
-  applyEvent, emptyLeadData, lastActivity, mergeMessages, stopAuto, unarchive, type Lead, type LeadData, type LeadEvent, type LeadStatus, type Message, type Trial, type TtEnv,
+  applyEvent, emptyLeadData, lastActivity, mergeMessages, ownerWrote, stopAuto, unarchive, type Lead, type LeadData, type LeadEvent, type LeadStatus, type Message, type Trial, type TtEnv,
 } from './leads';
 
 interface Access {
@@ -54,7 +54,7 @@ export function importLead(env: TtEnv, lead: Extract<LeadEvent, { kind: 'lead' }
 }
 
 export function updateLead(env: TtEnv, id: string, change: {
-  status?: LeadStatus; lostBy?: Lead['lostBy']; unsent?: boolean; answered?: true; messages?: Message[]; rules?: Lead['rules'];
+  status?: LeadStatus; lostBy?: Lead['lostBy']; unsent?: boolean; answered?: true; /** Answered with a message, not only marked so. */ wrote?: true; messages?: Message[]; rules?: Lead['rules'];
 }): Promise<Lead | null> {
   const data = dataFiles[env];
   return data.locked(async () => {
@@ -63,7 +63,7 @@ export function updateLead(env: TtEnv, id: string, change: {
     if (!lead) return null;
     // Booking or closing a lead also means its last message is dealt with.
     const handled = change.answered || (change.status && change.status !== 'open');
-    const next = unarchive({
+    let next = unarchive({
       ...lead,
       // Answering an archived lead brings it back.
       ...(change.answered && lead.status === 'archived' && { status: 'open' as const }),
@@ -73,8 +73,9 @@ export function updateLead(env: TtEnv, id: string, change: {
       rules: change.rules ?? lead.rules,
       answeredAt: handled ? new Date().toISOString() : lead.answeredAt,
       // The owner took over.
-      ...(handled && { markedUnread: undefined, auto: stopAuto(lead, change.answered ? 'Вы ответили сами.' : 'Вы сменили статус.').auto }),
+      ...(handled && { markedUnread: undefined, ...(!change.wrote && { auto: stopAuto(lead, change.answered ? 'Вы ответили сами.' : 'Вы сменили статус.').auto }) }),
     });
+    if (change.wrote) next = ownerWrote(next);
     await data.write({ ...all, leads: all.leads.map((l) => (l === lead ? next : l)) });
     return next;
   });

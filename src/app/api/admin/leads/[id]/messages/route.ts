@@ -24,6 +24,6 @@ export const POST = (req: Request, { params }: Ctx) => adminRoute(req, async (en
   if (text.length > MAX) return bad('Сообщение слишком длинное');
   if (!(await isKnown(env, id))) return bad('Лид не найден', 404);
   const sent = await sendMessage(env, id, text);
-  const lead = await updateLead(env, id, { answered: true, messages: sent ? [sent] : [] });
+  const lead = await updateLead(env, id, { answered: true, wrote: true, messages: sent ? [sent] : [] });
   return lead ? NextResponse.json({ lead }) : bad('Сообщение отправлено, но лид уже удалён из админки', 404);
 });

@@ -4,7 +4,7 @@ import { AiError, type Part } from './aiError';
 import type { AiModel } from './aiModels';
 import { isUsPhone, LIMITS, nameOf, splitContact, type BookingForm } from './bookingForm';
 import { normalizePhone } from './contacts';
-import { autoPrompt, BOOKING_PROMPT, LAST_REMINDER, REMINDER, systemPrompt } from './draftRules';
+import { autoPrompt, BOOKING_PROMPT, LAST_REMINDER, OWNER_WRITES, REMINDER, systemPrompt } from './draftRules';
 import { isPhoto, type Lead } from './leads';
 import { customerWords, fillTimes, IN_DRAFT, slotList, timeFlaws, visitLabel, type BookedVisit } from './offer';
 import { photosForAi } from './photos';
@@ -161,7 +161,7 @@ const SILENCE = 'Keep silent if the customer said they would write later, or if 
 const NO_TIMES = 'Don\'t name a visit time or mention any other day or time. Asking about mornings or afternoons in general is fine.';
 function autoTask(lead: Lead, kind: Kind, off: boolean): string {
   if (kind === 'reply') return 'Answer this customer.';
-  return [REMINDER, lead.auto?.followUps ? LAST_REMINDER : '', SILENCE, off ? '' : NO_TIMES].filter(Boolean).join('\n');
+  return [REMINDER, lead.auto?.followUps ? LAST_REMINDER : '', lead.auto?.remindOnly ? OWNER_WRITES : '', SILENCE, off ? '' : NO_TIMES].filter(Boolean).join('\n');
 }
 
 const LONGEST = 1200;

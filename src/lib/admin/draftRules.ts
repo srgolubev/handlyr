@@ -58,6 +58,9 @@ Bad: "Just checking in. If you don't have the model handy, a link works too." Go
 /** The second and last one, a day later. */
 export const LAST_REMINDER = 'You have already sent one reminder, so this is the last. Write one sentence that asks them to choose between two short answers, such as "Do you still need a hand with this, or is it already taken care of?"';
 
+/** For a chat where the owner answers in person. */
+export const OWNER_WRITES = `The owner has written in this chat in person, so first decide whether a reminder is needed at all. It is only when the owner's last message asks or offers something and the customer hasn't answered. Keep silent when it closes the subject, turns the job down, thanks, says goodbye, confirms a visit or promises that the owner will write or come; also when a visit is already agreed. Keep to what the owner said, even where the settings differ, such as a day the owner can't come. If the owner offered a visit or asked for the address, ask whether that still works for them, without naming the day or time.`;
+
 /** What stays true for any business, whatever the settings say. */
 const CORE = `You draft replies for the owner of a small service business. Customers write to the owner on Thumbtack. The owner reads every draft, edits it if needed, and sends it.
 

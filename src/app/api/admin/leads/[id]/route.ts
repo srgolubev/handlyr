@@ -16,7 +16,10 @@ export const PATCH = (req: Request, { params }: Ctx) => adminRoute(req, async (e
     return known ? NextResponse.json(await reportStatus(env, id)) : bad('Лид не найден', 404);
   }
   if (body?.stopAuto === true) {
-    const lead = await editLead(env, id, (l) => stopAuto(l, 'Вы остановили автоответы в этом чате.'));
+    const lead = await editLead(env, id, (l) => {
+      const over = stopAuto(l, 'Вы остановили автоответы в этом чате.');
+      return over.auto ? { ...over, auto: { ...over.auto, off: true } } : over;
+    });
     return lead ? NextResponse.json({ lead }) : bad('Лид не найден', 404);
   }
   if (typeof body?.read === 'string' && !Number.isNaN(Date.parse(body.read))) {
