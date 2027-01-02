@@ -31,7 +31,7 @@ const INVOICES = `query ReadInvoices($after: String) {
 }`;
 
 /** All pages of a list. Throws rather than return a part of it. */
-async function readAll<N>(query: string, deadline: number): Promise<N[]> {
+export async function readAll<N>(query: string, deadline: number): Promise<N[]> {
   const nodes: N[] = [];
   let after: string | null = null;
   for (let page = 0; page < MAX_PAGES; page++) {

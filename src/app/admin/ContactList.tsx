@@ -16,7 +16,7 @@ const TABS: Record<Status, { label: string; hint: string }> = {
   skipped: { label: 'Убраны', hint: 'Работы не было или писать не нужно.' },
 };
 
-export default function ContactList({ initial }: { initial: Contact[] }) {
+export default function ContactList({ initial, jobber }: { initial: Contact[]; jobber: React.ReactNode }) {
   const [contacts, setContacts] = useState(initial);
   const [tab, setTab] = useState<Status>('ready');
   const [query, setQuery] = useState('');
@@ -81,6 +81,7 @@ export default function ContactList({ initial }: { initial: Contact[] }) {
           setTab('ready');
         }}
       />
+      {jobber}
 
       <input
         type="search" value={query} onChange={(e) => setQuery(e.target.value)}

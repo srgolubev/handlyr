@@ -3,6 +3,7 @@ import { isSignedIn } from '@/lib/admin/auth';
 import { readContacts } from '@/lib/admin/store';
 import AdminShell from './AdminShell';
 import ContactList from './ContactList';
+import JobberCheck from './JobberCheck';
 import LoginForm from './LoginForm';
 
 export const metadata: Metadata = {
@@ -20,7 +21,7 @@ export default async function AdminPage() {
     <main lang="ru" className="min-h-[100svh] bg-neutral-50 text-text-dark">
       {signedIn ? (
         <AdminShell current="/admin">
-          <ContactList initial={await readContacts()} />
+          <ContactList initial={await readContacts()} jobber={<JobberCheck />} />
         </AdminShell>
       ) : (
         <LoginForm />

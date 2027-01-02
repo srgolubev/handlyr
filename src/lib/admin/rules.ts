@@ -43,7 +43,7 @@ export const profileName = (id: ProfileId) => PROFILES.find((p) => p.id === id)!
 /** The business a lead came to. */
 export const profileOf = (l: Lead): ProfileId | undefined => PROFILES.find((p) => p.match.test(l.business ?? ''))?.id;
 
-const COMPUTER_JOB = /computer|laptop|network|data recovery|printer/i;
+export const COMPUTER_JOB = /computer|laptop|network|data recovery|printer/i;
 
 /** Whose rules to answer by. Undefined means the owner has to choose. */
 export function rulesFor(l: Lead): ProfileId | undefined {

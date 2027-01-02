@@ -42,3 +42,13 @@ export function importContacts(incoming: Contact[]): Promise<number> {
     return fresh.length;
   });
 }
+
+/** Puts new clients on top. `pick` sees the list as it is at the moment of writing. */
+export function addMissing(pick: (list: Contact[]) => Contact[]): Promise<number> {
+  return locked(async () => {
+    const list = await readContacts();
+    const fresh = pick(list);
+    if (fresh.length) await writeContacts([...fresh, ...list]);
+    return fresh.length;
+  });
+}
