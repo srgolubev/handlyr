@@ -5,7 +5,7 @@ import { nyDate, nyLocal } from './slots';
 
 /** The owner's choice: only work done from this New York day on. */
 const START = '2027-01-01';
-const MAX_JOB = 300;
+const [MAX_JOB, MAX_NOTE] = [300, 500];
 
 export interface JobberClient {
   /** Base64 of gid://Jobber/Client/<digits>. */
@@ -24,12 +24,25 @@ export interface JobRecord {
   client: JobberClient | null;
 }
 
-const isClosed = (j: JobRecord) => j.jobStatus === 'archived' && j.completedAt !== null;
+export const isClosed = (j: JobRecord) => j.jobStatus === 'archived' && j.completedAt !== null;
 const dayOf = (j: JobRecord) => nyDate(Date.parse(j.startAt ?? j.completedAt ?? j.createdAt));
 
-const wordsOf = (name: string) => name.trim().toLowerCase().split(/\s+/).filter(Boolean);
-/** Empty for a first name alone: it says too little about who it is. */
-const fullName = (name: string) => (wordsOf(name).length > 1 ? wordsOf(name).join(' ') : '');
+/** Dots and case don't matter: "Alex S." is "alex s". */
+const wordsOf = (name: string) => name.replace(/\./g, '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+const isShort = (words: string[]) => words.length < 2 || words[words.length - 1].length === 1;
+/** Empty for a first name alone or with an initial: it says too little about who it is. */
+const fullName = (name: string) => (isShort(wordsOf(name)) ? '' : wordsOf(name).join(' '));
+
+/** Whether a short name may stand for the other one: "Alex" or "Alex S." for "Alex Sample". */
+function isLike(one: string, other: string): boolean {
+  const [a, b] = [wordsOf(one), wordsOf(other)];
+  if (!a.length || a[0] !== b[0]) return false;
+  if (a.length === 1 || b.length === 1) return true;
+  const [lastA, lastB] = [a[a.length - 1], b[b.length - 1]];
+  return (isShort(a) && lastB.startsWith(lastA)) || (isShort(b) && lastA.startsWith(lastB));
+}
+/** For the end of a sentence. */
+const named = (name: string) => name.trim().slice(0, 40).replace(/[\s.]+$/, '');
 
 /** The client's US numbers, the primary one first. */
 const phonesOf = (c: JobberClient) => [...c.phones].sort((a, b) => Number(b.primary) - Number(a.primary))
@@ -67,7 +80,8 @@ function firstJob(jobs: JobRecord[]): JobRecord | undefined {
   return first && isClosed(first) && dayOf(first) >= START ? first : undefined;
 }
 
-const GENERIC = /^(?:(?:general|handyman|handy|man|labou?r|visit|work|jobs?|services?|hourly|tasks?|help|misc|miscellaneous|other|appointment|estimate|consultation|call)(?:\W+|$))+$/i;
+const GENERIC = /^(?:(?:general|handy|man|work|jobs?|services?|hourly|tasks?|help|misc|miscellaneous|other|appointment|estimate|consultation|call)(?:\W+|$))+$/i;
+const NOT_A_THING = /\b(?:handyman|labou?r|visits?)\b|^(?:an?|the|my|his|her|our|your|their)\b|[а-яё]/i;
 const VERB = new RegExp(`^(?:${[
   'add', 'adjust', 'assemble', 'attach', 'build', 'change', 'check', 'clean', 'connect', 'cut', 'deliver', 'disassemble', 'dismantle', 'do', 'drill',
   'finish', 'fit', 'fix', 'hang', 'help', 'install', 'make', 'mount', 'move', 'need', 'paint', 'patch', 'put', 'rehang', 'reinstall', 'remount',
@@ -77,11 +91,12 @@ const VERB = new RegExp(`^(?:${[
 const THING = /^(?:awning|ceiling|dining|flooring|folding|king|lighting|living|molding|plumbing|railing|ring|shelving|siding|sliding|string|swing|wiring)\b/i;
 
 /** The title as it goes after "for the" in the message. Empty when it can't. */
-export function workOf(title: string): string {
+export function workOf(title: string, name = ''): string {
   const text = title.replace(/[\s.,;:!]+$/, '');
   const [word = ''] = text.split(/\s/);
   const verb = VERB.test(text) || (/^[a-z]+ing\b/i.test(text) && !THING.test(text));
-  if (!text || GENERIC.test(text) || verb || /[а-яё]/i.test(text)) return '';
+  const isName = wordsOf(text).join(' ') === wordsOf(name).join(' ') || isLike(text, name);
+  if (!text || GENERIC.test(text) || NOT_A_THING.test(text) || verb || isName) return '';
   // TV, IKEA and Wi-Fi stay as they are.
   return /[A-Z]/.test(word.slice(1)) ? text : text[0].toLowerCase() + text.slice(1);
 }
@@ -91,37 +106,39 @@ const isComputerJob = (title: string) => {
   return COMPUTER_JOB.test(text) || /\b(?:pcs?|macbook|imac|wi-?fi|router)\b/i.test(text);
 };
 
-function entryFor(first: JobRecord, cards: JobberClient[], list: Contact[], isRelay: (phone: string) => boolean): Contact | null {
+function entryFor(first: JobRecord, person: JobRecord[], cards: JobberClient[], jobs: JobRecord[], list: Contact[], isRelay: (phone: string) => boolean): Contact | null {
   const client = first.client!;
   const phones = cards.flatMap(phonesOf);
   const own = phones.filter((p) => !isRelay(p.phone));
   const phone = (own.find((p) => p.primary) ?? own[0])?.phone ?? '';
   const name = client.name.trim();
-  const job = (first.title ?? '').replace(/(?:^|\s)[—–]\s[\s\S]*$/, '').trim().slice(0, MAX_JOB).trim();
+  const job = (first.title ?? '').replace(/(?:^|\s)[—–-]\s[\s\S]*$/, '').trim().slice(0, MAX_JOB).trim();
 
-  const words = wordsOf(name);
-  const namesakes = list.filter((c) => {
-    const theirs = wordsOf(c.name);
-    return theirs[0] === words[0] && (theirs.length === 1 || words.length === 1);
-  });
+  const day = dayOf(first);
+  const listed = list.find((c) => isLike(c.name, name));
+  const earlier = jobs.find((j) => j.client && !person.includes(j) && dayOf(j) < day && isLike(j.client.name, name));
   const reasons = [
     first.total <= 0 && 'В Jobber сумма 0. Проверьте, был ли визит.',
+    first.total > 0 && person.some((j) => j.total <= 0 && dayOf(j) < day) && 'Раньше была работа с суммой 0. Проверьте, не повторный ли это клиент.',
+    !first.startAt && nyDate(Date.parse(first.createdAt)) < START && 'В Jobber нет даты визита. Проверьте, что работа была в этом году.',
     !phone && (phones.length ? 'В Jobber нет номера клиента, только номер Thumbtack.' : 'В Jobber нет номера клиента.'),
-    namesakes.length > 0 && `Похоже на запись в списке: ${namesakes[0].name}. Проверьте, не один ли это человек.`,
+    listed && `Похоже на запись в списке: ${named(listed.name)}. Проверьте, не один ли это человек.`,
+    earlier && `В Jobber есть похожий клиент с более ранней работой: ${named(earlier.client!.name)}. Проверьте, не повторный ли это клиент.`,
     isComputerJob(job) && 'Работа по компьютерам, а текст от Handlyr.',
-  ].filter((r) => r !== false);
+  ].filter((r) => typeof r === 'string');
 
   const parsed = parseFields({
-    name, phone, chatUrl: '', job, date: dayOf(first), message: defaultMessage(name, workOf(job)),
-    note: reasons.join(' '), status: reasons.length ? 'check' : 'ready',
+    name, phone, chatUrl: '', job, date: day, message: defaultMessage(name, workOf(job, name)),
+    note: reasons.join(' ').slice(0, MAX_NOTE), status: reasons.length ? 'check' : 'ready',
   });
   return 'error' in parsed ? null : { ...(parsed.fields as Omit<Contact, 'id' | 'sentAt'>), id: entryId(client), sentAt: '' };
 }
 
 /** The entries to add. `jobs` must be all jobs there are: with a part of them an old client looks new. */
-export function newClients(jobs: JobRecord[], list: Contact[], relays: Set<string>): Contact[] {
+export function newClients(jobs: JobRecord[], list: Contact[], relays: Set<string>): { added: Contact[]; refused: number } {
   const isRelay = (phone: string) => phone.startsWith('838') || relays.has(phone);
   const added: Contact[] = [];
+  let refused = 0;
   for (const person of byPerson(jobs, isRelay)) {
     const first = firstJob(person);
     if (!first) continue;
@@ -131,16 +148,19 @@ export function newClients(jobs: JobRecord[], list: Contact[], relays: Set<strin
     const phones = new Set(cards.flatMap(phonesOf).map((p) => p.phone));
     const fullNames = new Set(cards.map((c) => fullName(c.name)).filter(Boolean));
     if (list.some((c) => ids.has(c.id) || phones.has(normalizePhone(c.phone)) || fullNames.has(fullName(c.name)))) continue;
-    const entry = entryFor(first, cards, [...added, ...list], isRelay);
+    const entry = entryFor(first, person, cards, jobs, [...added, ...list], isRelay);
     if (entry) added.push(entry);
+    else refused++;
   }
-  return added;
+  return { added, refused };
 }
 
 /** How the checks go. Times are ISO. */
 export interface Check {
   /** The last successful one. */
   checkedAt?: string;
+  /** How many closed jobs it read. Zero means Jobber names them some other way now. */
+  closed?: number;
   /** How many it added. */
   added?: number;
   /** The last one that added anybody. */
@@ -158,9 +178,9 @@ function when(at: string, now: number): string {
 }
 
 /** The line on the page. Empty before the first check. */
-export function checkText({ checkedAt, added = 0, last, error }: Check, now: number): string {
+export function checkText({ checkedAt, closed = 0, added = 0, last, error }: Check, now: number): string {
   if (error) return `Не удалось проверить Jobber: ${error}.${checkedAt ? ` Последняя проверка: ${when(checkedAt, now)}.` : ''}`;
   if (!checkedAt) return '';
   const before = added === 0 && last ? ` До этого добавлено ${last.added}: ${when(last.at, now)}.` : '';
-  return `Из Jobber: проверено ${when(checkedAt, now)}, добавлено ${added}.${before}`;
+  return `Из Jobber: проверено ${when(checkedAt, now)}, закрытых работ ${closed}, добавлено ${added}.${before}`;
 }

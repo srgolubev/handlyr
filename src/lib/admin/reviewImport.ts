@@ -4,7 +4,7 @@ import { JobberError, jobberReady } from './jobberApi';
 import { readAll } from './jobberStats';
 import { jsonFile } from './jsonFile';
 import { readLeads } from './leadStore';
-import { newClients, type Check, type JobRecord } from './newClients';
+import { checkText, isClosed, newClients, type Check, type JobRecord } from './newClients';
 import { addMissing } from './store';
 
 // Closed Jobber jobs of new clients go to the review-request list. Only reads from Jobber, and sends nothing to anybody.
@@ -28,6 +28,16 @@ export const readCheck = file.read;
 
 const save = (change: (before: Check) => Check) => file.locked(async () => file.write(change((await file.read()) ?? {})));
 
+/** The line on the page, null when Jobber isn't connected. Empty when there is nothing to say or it can't be read: the list matters more. */
+export async function checkLine(): Promise<string | null> {
+  try {
+    return (await jobberReady()) ? checkText((await readCheck()) ?? {}, Date.now()) : null;
+  } catch (e) {
+    console.error('Review import line failed:', (e as Error).name);
+    return '';
+  }
+}
+
 /** Numbers Thumbtack gave out instead of the customers' own. */
 async function relayPhones(): Promise<Set<string>> {
   const all = await Promise.all([readLeads('production'), readLeads('staging')]);
@@ -40,10 +50,16 @@ async function run(): Promise<void> {
     try {
       const jobs = await readAll<JobRecord>(JOBS, Date.now() + BUDGET);
       const relays = await relayPhones();
-      const added = await addMissing((list) => newClients(jobs, list, relays));
+      let refused = 0;
+      const added = await addMissing((list) => {
+        const found = newClients(jobs, list, relays);
+        refused = found.refused;
+        return found.added;
+      });
       const at = new Date().toISOString();
-      await save(({ last }) => ({ checkedAt: at, added, last: added ? { at, added } : last }));
+      await save(({ last }) => ({ checkedAt: at, closed: jobs.filter(isClosed).length, added, last: added ? { at, added } : last }));
       if (added) console.log(`Review list: ${added} added from Jobber`);
+      if (refused) console.error(`Review list: ${refused} refused`);
     } catch (e) {
       const known = e instanceof JobberError;
       if (!known) console.error('Review import failed:', (e as Error).name);

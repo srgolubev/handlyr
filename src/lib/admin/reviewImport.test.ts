@@ -8,10 +8,11 @@ const dir = mkdtempSync(path.join(tmpdir(), 'reviews-'));
 Object.assign(process.env, { ADMIN_DATA_DIR: dir, JOBBER_CLIENT_ID: 'id', JOBBER_CLIENT_SECRET: 'secret', JOBBER_API_VERSION: '2000-01-01' });
 let importReviews: typeof import('./reviewImport').importReviews;
 let readCheck: typeof import('./reviewImport').readCheck;
+let checkLine: typeof import('./reviewImport').checkLine;
 let startReviewImport: typeof import('./reviewImport').startReviewImport;
 let addContact: typeof import('./store').addContact;
 before(async () => {
-  ({ importReviews, readCheck, startReviewImport } = await import('./reviewImport'));
+  ({ checkLine, importReviews, readCheck, startReviewImport } = await import('./reviewImport'));
   ({ addContact } = await import('./store'));
 });
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -49,7 +50,7 @@ test('every page is read, and the result is remembered', async () => {
   await importReviews();
   assert.deepEqual(contacts().map((c) => [c.id, c.name]), [['jobber-1', 'Alex Sample']]);
   const first = await readCheck();
-  assert.equal(first?.added, 1);
+  assert.deepEqual([first?.added, first?.closed], [1, 3]);
   assert.deepEqual(first?.last, { at: first!.checkedAt, added: 1 });
   await importReviews();
   assert.equal(contacts().length, 1);
@@ -70,6 +71,36 @@ test('when the second page fails nobody is added', async () => {
   answer = () => list([]);
   await importReviews();
   assert.equal((await readCheck())!.error, undefined);
+});
+
+test('a page without a new cursor is an error, not the end or a loop', async () => {
+  const more = (endCursor: string | null) => Response.json({ data: { list: { nodes: [job(client(1, 'Alex Sample', '2125550101'))], pageInfo: { hasNextPage: true, endCursor } } } });
+  for (const [cursor, asked] of [[null, 1], ['', 1], ['same', 2]] as const) {
+    requests = [];
+    answer = () => more(cursor);
+    await importReviews();
+    assert.deepEqual([names(), requests.length, (await readCheck())!.error], [[], asked, 'Jobber прислал список не полностью']);
+  }
+});
+
+test('the line never breaks the page', async () => {
+  assert.equal(await checkLine(), '');
+  writeFileSync(file('review-import.json'), '{broken');
+  assert.equal(await checkLine(), '');
+  writeFileSync(file('review-import.json'), '{"checkedAt":"never"}');
+  assert.equal(await checkLine(), '');
+  rmSync(file('review-import.json'));
+  writeFileSync(file('jobber-tokens.json'), '{broken');
+  assert.equal(await checkLine(), '');
+  assert.deepEqual(log.mock.calls.map((c) => c.arguments[1]), ['SyntaxError', 'RangeError', 'SyntaxError']);
+  rmSync(file('jobber-tokens.json'));
+  assert.equal(await checkLine(), null);
+});
+
+test('only the number of refused entries is logged', async () => {
+  answer = () => list([job(client(1, ' ', '2125550101'))]);
+  await importReviews();
+  assert.deepEqual(log.mock.calls.map((c) => c.arguments), [['Review list: 1 refused']]);
 });
 
 test('two runs at once are one', async () => {

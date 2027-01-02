@@ -38,7 +38,9 @@ export async function readAll<N>(query: string, deadline: number): Promise<N[]> 
     const { list }: Page<N> = await jobber<Page<N>>(query, { after }, Math.max(0, deadline - Date.now()));
     nodes.push(...list.nodes);
     if (!list.pageInfo.hasNextPage) return nodes;
-    after = list.pageInfo.endCursor;
+    const endCursor: string | null = list.pageInfo.endCursor;
+    if (!endCursor || endCursor === after) throw new JobberError('Jobber прислал список не полностью');
+    after = endCursor;
   }
   throw new JobberError('В Jobber слишком много записей');
 }

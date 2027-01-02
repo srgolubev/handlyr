@@ -16,7 +16,7 @@ const job = (c: JobberClient | null, day: string, change: Partial<JobRecord> = {
 const open = { jobStatus: 'active', completedAt: null };
 const contact = (name: string, change: Partial<Contact> = {}): Contact =>
   ({ id: 'by-hand', name, phone: '', chatUrl: '', job: '', date: '', message: 'Hi', note: '', status: 'sent', sentAt: '', ...change });
-const add = (jobs: JobRecord[], list: Contact[] = [], relays: string[] = []) => newClients(jobs, list, new Set(relays));
+const add = (jobs: JobRecord[], list: Contact[] = [], relays: string[] = []) => newClients(jobs, list, new Set(relays)).added;
 const names = (jobs: JobRecord[], list?: Contact[], relays?: string[]) => add(jobs, list, relays).map((c) => c.name);
 
 test('a new client gets a full entry', () => {
@@ -77,9 +77,44 @@ test('a number of Thumbtack or a first name alone joins nobody', () => {
 
 test('an earlier job with total 0 does not make a client old', () => {
   const [added] = add([job(alex, '2026-12-20', { total: 0, title: 'Estimate' }), job(alex, '2027-01-05')]);
-  assert.deepEqual([added.date, added.status, added.job], ['2027-01-05', 'ready', 'TV mounting']);
+  assert.deepEqual([added.date, added.status, added.job], ['2027-01-05', 'check', 'TV mounting']);
   // The paid work is still ahead.
   assert.deepEqual(names([job(alex, '2027-01-02', { total: 0 }), job(alex, '2027-01-05', open)]), []);
+});
+
+test('a new client with an earlier job for $0 is checked', () => {
+  const note = 'Раньше была работа с суммой 0. Проверьте, не повторный ли это клиент.';
+  const noteAfter = (earlier: JobRecord) => add([earlier, job(alex, '2027-01-05')]).map((c) => [c.status, c.note, c.date]);
+  assert.deepEqual(noteAfter(job(alex, '2026-12-20', { total: 0 })), [['check', note, '2027-01-05']]);
+  assert.deepEqual(noteAfter(job(alex, '2027-01-02', { ...open, total: 0 })), [['check', note, '2027-01-05']]);
+  assert.deepEqual(noteAfter(job(alex, '2027-01-06', { total: 0 })), [['ready', '', '2027-01-05']]);
+});
+
+test('a card with a like name and earlier work is named, not taken for the same person', () => {
+  const noteWith = (earlier: string, name: string, change: Partial<JobRecord> = {}) =>
+    add([job(client(1, earlier, phone('2125550101')), '2026-10-05', change), job(client(2, name, phone('2125550102')), '2027-01-05')]).map((c) => [c.status, c.note]);
+  const like = (name: string) => [['check', `В Jobber есть похожий клиент с более ранней работой: ${name}. Проверьте, не повторный ли это клиент.`]];
+  assert.deepEqual(noteWith('Alex', 'Alex Sample'), like('Alex'));
+  assert.deepEqual(noteWith('Alex Sample', 'alex'), like('Alex Sample'));
+  assert.deepEqual(noteWith('Alex S.', 'Alex Sample', open), like('Alex S'));
+  assert.deepEqual(noteWith('Alex Sample', 'ALEX S'), like('Alex Sample'));
+  assert.deepEqual(noteWith('Alex S.', 'Alex S'), like('Alex S'));
+  assert.deepEqual(noteWith('Alex T.', 'Alex Sample'), [['ready', '']]);
+  assert.deepEqual(noteWith('Alex Other', 'Alex Sample'), [['ready', '']]);
+  // The same full name, dots aside, is the same person.
+  assert.deepEqual(noteWith('Alex J. Sample', 'Alex J Sample'), []);
+  // Only earlier work matters, and a shared phone still makes one person.
+  const later = add([job(alex, '2027-01-05'), job(client(2, 'Alex S.', phone('2125550102')), '2027-01-06', open)]);
+  assert.deepEqual(later.map((c) => c.status), ['ready']);
+  assert.deepEqual(names([job(client(3, 'Alex S.', phone('2125550101')), '2026-10-05'), job(alex, '2027-01-05')]), []);
+});
+
+test('a job without a visit date, created before the list starts, is checked', () => {
+  const noteFor = (change: Partial<JobRecord>) => add([job(alex, '2027-01-05', change)]).map((c) => [c.status, c.note, c.date]);
+  const note = 'В Jobber нет даты визита. Проверьте, что работа была в этом году.';
+  assert.deepEqual(noteFor({ startAt: null, createdAt: '2027-01-01T04:59:00Z' }), [['check', note, '2027-01-05']]);
+  assert.deepEqual(noteFor({ startAt: null, createdAt: '2027-01-01T05:00:00Z' }), [['ready', '', '2027-01-05']]);
+  assert.deepEqual(noteFor({}), [['ready', '', '2027-01-05']]);
 });
 
 test('two first jobs of one person give one entry', () => {
@@ -133,6 +168,10 @@ test('a namesake known by the first name only is checked', () => {
   assert.deepEqual(noteOf(alex, {}, [contact('Alex', { phone: '2125550109' })]), ['check', note]);
   assert.deepEqual(noteOf(client(1, 'alex', phone('2125550101')), {}, [contact('Alex Other')]), ['check', note.replace('Alex.', 'Alex Other.')]);
   assert.deepEqual(noteOf(alex, {}, [contact('Alex Other')]), ['ready', '']);
+  for (const [name, other] of [['Alex Sample', 'Alex S'], ['Alex S.', 'alex sample'], ['Alex S.', 'Alex S']]) {
+    assert.deepEqual(noteOf(client(1, name, phone('2125550101')), {}, [contact(other)]), ['check', note.replace('Alex.', `${other}.`)]);
+  }
+  assert.deepEqual(noteOf(alex, {}, [contact('Alex T.')]), ['ready', '']);
   // Both come from Jobber at once.
   const added = add([job(alex, '2027-01-05'), job(client(2, 'Alex', phone('2125550102')), '2027-01-06')]);
   assert.deepEqual(added.map((c) => c.status), ['ready', 'check']);
@@ -153,6 +192,9 @@ test('the title goes into the message only when it reads as a thing', () => {
     ['Shelf installation', 'shelf installation'], ['TV mounting', 'TV mounting'], ['TVs mounting', 'TVs mounting'], ['IKEA bed assembly', 'IKEA bed assembly'],
     ['PC repair', 'PC repair'], ['Ceiling fan replacement', 'ceiling fan replacement'], ['String lights installation', 'string lights installation'], ['Handyman visit – Alex Sample', ''],
     ['Door repair — Alex Sample', 'door repair'], ['Drop-off of a desk.', 'drop-off of a desk'],
+    ['Door repair - Alex Sample', 'door repair'], ['A shelf installation', ''], ['The door', ''], ['My bed assembly', ''], ['Their sofa', ''],
+    ['Small handyman jobs', ''], ['Labor for two hours', ''], ['Second visit', ''], ['Alex Sample', ''], ['alex', ''], ['Alex S.', ''],
+    ['Theater seat repair', 'theater seat repair'],
   ];
   for (const [title, work] of works) {
     const [added] = add([job(alex, '2027-01-05', { title })]);
@@ -169,15 +211,29 @@ test('what the list would refuse is cut or left out', () => {
   assert.equal(add([job(client(1, 'Alex Sample', phone('0115550101')), '2027-01-05')])[0].phone, '');
 });
 
+test('many reasons and a long name still fit the note', () => {
+  const long = `Alex ${'x'.repeat(114)}`;
+  const jobs = [job(client(1, `${long}a`), '2026-10-05'), job(client(2, 'Alex'), '2027-01-02', { total: 0 }),
+    job(client(2, 'Alex'), '2027-01-05', { startAt: null, title: 'Laptop repair' })];
+  const [added] = add(jobs, [contact(long)]);
+  assert.equal(added.status, 'check');
+  assert.ok(added.note.length <= 500);
+});
+
+test('entries that fail validation are counted', () => {
+  const { added, refused } = newClients([job(client(1, '', phone('2125550101')), '2027-01-05'), job(client(2, 'Robin Other'), '2027-01-05')], [], new Set());
+  assert.deepEqual([added.length, refused], [1, 1]);
+});
+
 test('the line on the page', () => {
   const now = Date.parse('2027-01-05T19:30:00Z');
-  const good = { checkedAt: '2027-01-05T19:05:00Z', added: 2 };
-  assert.equal(checkText(good, now), 'Из Jobber: проверено сегодня в 14:05, добавлено 2.');
+  const good = { checkedAt: '2027-01-05T19:05:00Z', closed: 180, added: 2 };
+  assert.equal(checkText(good, now), 'Из Jobber: проверено сегодня в 14:05, закрытых работ 180, добавлено 2.');
   assert.equal(checkText({ ...good, added: 0, last: { at: '2027-01-04T19:05:00Z', added: 3 } }, now),
-    'Из Jobber: проверено сегодня в 14:05, добавлено 0. До этого добавлено 3: вчера в 14:05.');
+    'Из Jobber: проверено сегодня в 14:05, закрытых работ 180, добавлено 0. До этого добавлено 3: вчера в 14:05.');
   assert.equal(checkText({ ...good, error: 'Jobber не отвечает. Попробуйте ещё раз' }, now),
     'Не удалось проверить Jobber: Jobber не отвечает. Попробуйте ещё раз. Последняя проверка: сегодня в 14:05.');
   assert.equal(checkText({ error: 'Ошибка на сайте' }, now), 'Не удалось проверить Jobber: Ошибка на сайте.');
-  assert.equal(checkText({ ...good, checkedAt: '2027-01-02T05:05:00Z' }, now), 'Из Jobber: проверено 2 января в 00:05, добавлено 2.');
+  assert.equal(checkText({ ...good, checkedAt: '2027-01-02T05:05:00Z' }, now), 'Из Jobber: проверено 2 января в 00:05, закрытых работ 180, добавлено 2.');
   assert.equal(checkText({}, now), '');
 });
