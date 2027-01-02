@@ -117,6 +117,65 @@ test('a job without a visit date, created before the list starts, is checked', (
   assert.deepEqual(noteFor({}), [['ready', '', '2027-01-05']]);
 });
 
+const undatedNote = 'В Jobber есть более ранняя работа без даты визита. Проверьте, не повторный ли это клиент.';
+const undated = (c: JobberClient, change: Partial<JobRecord> = {}) =>
+  job(c, '2027-01-08', { startAt: null, createdAt: '2026-12-20T15:00:00Z', ...change });
+
+test('another job without a visit date, created before the list starts, is checked', () => {
+  const notes = (...jobs: JobRecord[]) => add(jobs).map((c) => [c.status, c.note, c.date]);
+  const first = job(alex, '2027-01-05');
+  assert.deepEqual(notes(first, undated(alex)), [['check', undatedNote, '2027-01-05']]);
+  assert.deepEqual(notes(first, undated(alex, { total: 0 })), [['check', undatedNote, '2027-01-05']]);
+  assert.deepEqual(notes(first, undated(alex, { createdAt: '2027-01-02T15:00:00Z' })), [['ready', '', '2027-01-05']]);
+  // The first job has a note of its own, for itself only.
+  const own = 'В Jobber нет даты визита. Проверьте, что работа была в этом году.';
+  assert.deepEqual(notes(undated(alex)), [['check', own, '2027-01-08']]);
+  // A like card, closed later than this job.
+  const [added] = add([first, undated(client(2, 'Alex S.', phone('2125550102')), { completedAt: '2027-01-09T15:00:00Z' })]);
+  assert.match(added.note, /^В Jobber есть похожий клиент с более ранней работой: Alex S\. /);
+});
+
+test('a middle name makes a like name, not another person', () => {
+  const other = (name: string) => client(2, name, phone('2125550102'));
+  for (const [one, two] of [['Alex J. Sample', 'Alex Sample'], ['Alex Sample', 'Alex Jamie Sample'], ['Alex J Sample', 'Alex K Sample']]) {
+    const mine = client(1, one, phone('2125550101'));
+    assert.deepEqual(noteOf(mine, {}, [contact(two)]), ['check', `Похоже на запись в списке: ${two}. Проверьте, не один ли это человек.`]);
+    const [added] = add([job(other(two), '2026-10-05'), job(mine, '2027-01-05')]);
+    assert.deepEqual([added.status, added.note], ['check', `В Jobber есть похожий клиент с более ранней работой: ${two}. Проверьте, не повторный ли это клиент.`]);
+  }
+});
+
+test('like names are looked for under every card of the person', () => {
+  const jobs = [job(alex, '2027-01-05'), job(client(2, 'Jamie Third', phone('2125550101')), '2027-01-06')];
+  const [listed] = add(jobs, [contact('Jamie T.')]);
+  assert.deepEqual([listed.status, listed.note], ['check', 'Похоже на запись в списке: Jamie T. Проверьте, не один ли это человек.']);
+  const [known] = add([...jobs, job(client(3, 'Jamie', phone('2125550103')), '2026-10-05')]);
+  assert.match(known.note, /^В Jobber есть похожий клиент с более ранней работой: Jamie\. /);
+});
+
+test('the useful part of a title becomes the job', () => {
+  const titles: [string, string, string][] = [
+    ['Handyman visit - Shelf installation', 'Shelf installation', 'shelf installation'],
+    ['1024 — Door repair', 'Door repair', 'door repair'],
+    ['Alex Sample – Install two rods', 'Install two rods', ''],
+    ['Alex S. - Door repair - Alex Sample', 'Door repair', 'door repair'],
+    ['Handyman - Alex Sample', '', ''], ['Labor — visit', '', ''], ['- Alex Sample', '', ''],
+    ['2 - 4 shelves', '2 - 4 shelves', '2 - 4 shelves'], ['2 - 4 shelves - Alex Sample', '2 - 4 shelves', '2 - 4 shelves'],
+    ['Сборка шкафа — Alex Sample', 'Сборка шкафа', ''], ['Shelf 2 - Alex Sample', 'Shelf 2', 'shelf 2'],
+    ['Handyman', 'Handyman', ''], ['Door repair - back yard', 'Door repair', 'door repair'],
+  ];
+  for (const [title, expected, work] of titles) {
+    const [added] = add([job(alex, '2027-01-05', { title })]);
+    assert.deepEqual([added.job, added.message], [expected, defaultMessage('Alex Sample', work)], title);
+  }
+});
+
+test('a computer job shows in any part of the title', () => {
+  for (const title of ['Repair - laptop', 'Alex Sample - Laptop repair', 'Door repair — Computer Solutions']) {
+    assert.deepEqual(noteOf(alex, { title }), ['check', 'Работа по компьютерам, а текст от Handlyr.'], title);
+  }
+});
+
 test('two first jobs of one person give one entry', () => {
   const twin = client(2, 'Alex Sample', phone('2125550102'));
   const added = add([job(alex, '2027-01-05'), job(twin, '2027-01-05'), job(alex, '2027-01-06')]);

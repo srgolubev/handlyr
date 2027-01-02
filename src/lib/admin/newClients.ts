@@ -27,19 +27,22 @@ export interface JobRecord {
 export const isClosed = (j: JobRecord) => j.jobStatus === 'archived' && j.completedAt !== null;
 const dayOf = (j: JobRecord) => nyDate(Date.parse(j.startAt ?? j.completedAt ?? j.createdAt));
 
+/** Work from before the list may hide behind these: nobody knows when the visit was. */
+const isOldUndated = (j: JobRecord) => !j.startAt && nyDate(Date.parse(j.createdAt)) < START;
+
 /** Dots and case don't matter: "Alex S." is "alex s". */
 const wordsOf = (name: string) => name.replace(/\./g, '').trim().toLowerCase().split(/\s+/).filter(Boolean);
 const isShort = (words: string[]) => words.length < 2 || words[words.length - 1].length === 1;
 /** Empty for a first name alone or with an initial: it says too little about who it is. */
 const fullName = (name: string) => (isShort(wordsOf(name)) ? '' : wordsOf(name).join(' '));
 
-/** Whether a short name may stand for the other one: "Alex" or "Alex S." for "Alex Sample". */
+/** Whether two names may be one person's: "Alex", "Alex S." or "Alex J. Sample" for "Alex Sample". */
 function isLike(one: string, other: string): boolean {
   const [a, b] = [wordsOf(one), wordsOf(other)];
   if (!a.length || a[0] !== b[0]) return false;
   if (a.length === 1 || b.length === 1) return true;
   const [lastA, lastB] = [a[a.length - 1], b[b.length - 1]];
-  return (isShort(a) && lastB.startsWith(lastA)) || (isShort(b) && lastA.startsWith(lastB));
+  return lastA === lastB || (isShort(a) && lastB.startsWith(lastA)) || (isShort(b) && lastA.startsWith(lastB));
 }
 /** For the end of a sentence. */
 const named = (name: string) => name.trim().slice(0, 40).replace(/[\s.]+$/, '');
@@ -80,7 +83,7 @@ function firstJob(jobs: JobRecord[]): JobRecord | undefined {
   return first && isClosed(first) && dayOf(first) >= START ? first : undefined;
 }
 
-const GENERIC = /^(?:(?:general|handy|man|work|jobs?|services?|hourly|tasks?|help|misc|miscellaneous|other|appointment|estimate|consultation|call)(?:\W+|$))+$/i;
+const GENERIC = /^(?:(?:general|handyman|handy|man|labou?r|visits?|work|jobs?|services?|hourly|tasks?|help|misc|miscellaneous|other|appointment|estimate|consultation|call)(?:\W+|$))+$/i;
 const NOT_A_THING = /\b(?:handyman|labou?r|visits?)\b|^(?:an?|the|my|his|her|our|your|their)\b|[а-яё]/i;
 const VERB = new RegExp(`^(?:${[
   'add', 'adjust', 'assemble', 'attach', 'build', 'change', 'check', 'clean', 'connect', 'cut', 'deliver', 'disassemble', 'dismantle', 'do', 'drill',
@@ -90,13 +93,21 @@ const VERB = new RegExp(`^(?:${[
 /** Words in -ing that are not verbs here. */
 const THING = /^(?:awning|ceiling|dining|flooring|folding|king|lighting|living|molding|plumbing|railing|ring|shelving|siding|sliding|string|swing|wiring)\b/i;
 
+const isName = (text: string, name: string) => wordsOf(text).join(' ') === wordsOf(name).join(' ') || isLike(text, name);
+
+/** The title without the client's name and the like around dashes. In "2 - 4 shelves" the dash is no separator. */
+function jobOf(title: string, name: string): string {
+  const parts = title.trim().split(/(?:^|(?<!\d)\s)[—–-](?:\s|$)|(?<=\d)\s[—–-](?:$|\s(?!\d))/).map((p) => p.trim());
+  if (parts.length === 1) return parts[0];
+  return parts.find((p) => p && !GENERIC.test(p) && !/^[\d\s#.,:/]+$/.test(p) && !isName(p, name)) ?? '';
+}
+
 /** The title as it goes after "for the" in the message. Empty when it can't. */
 export function workOf(title: string, name = ''): string {
   const text = title.replace(/[\s.,;:!]+$/, '');
   const [word = ''] = text.split(/\s/);
   const verb = VERB.test(text) || (/^[a-z]+ing\b/i.test(text) && !THING.test(text));
-  const isName = wordsOf(text).join(' ') === wordsOf(name).join(' ') || isLike(text, name);
-  if (!text || GENERIC.test(text) || NOT_A_THING.test(text) || verb || isName) return '';
+  if (!text || GENERIC.test(text) || NOT_A_THING.test(text) || verb || isName(text, name)) return '';
   // TV, IKEA and Wi-Fi stay as they are.
   return /[A-Z]/.test(word.slice(1)) ? text : text[0].toLowerCase() + text.slice(1);
 }
@@ -112,19 +123,22 @@ function entryFor(first: JobRecord, person: JobRecord[], cards: JobberClient[], 
   const own = phones.filter((p) => !isRelay(p.phone));
   const phone = (own.find((p) => p.primary) ?? own[0])?.phone ?? '';
   const name = client.name.trim();
-  const job = (first.title ?? '').replace(/(?:^|\s)[—–-]\s[\s\S]*$/, '').trim().slice(0, MAX_JOB).trim();
+  const title = first.title ?? '';
+  const job = jobOf(title, name).slice(0, MAX_JOB).trim();
 
   const day = dayOf(first);
-  const listed = list.find((c) => isLike(c.name, name));
-  const earlier = jobs.find((j) => j.client && !person.includes(j) && dayOf(j) < day && isLike(j.client.name, name));
+  const isLikeMe = (other: string) => cards.some((c) => isLike(other, c.name));
+  const listed = list.find((c) => isLikeMe(c.name));
+  const earlier = jobs.find((j) => j.client && !person.includes(j) && (dayOf(j) < day || isOldUndated(j)) && isLikeMe(j.client.name));
   const reasons = [
     first.total <= 0 && 'В Jobber сумма 0. Проверьте, был ли визит.',
     first.total > 0 && person.some((j) => j.total <= 0 && dayOf(j) < day) && 'Раньше была работа с суммой 0. Проверьте, не повторный ли это клиент.',
-    !first.startAt && nyDate(Date.parse(first.createdAt)) < START && 'В Jobber нет даты визита. Проверьте, что работа была в этом году.',
+    isOldUndated(first) && 'В Jobber нет даты визита. Проверьте, что работа была в этом году.',
+    person.some((j) => j !== first && isOldUndated(j)) && 'В Jobber есть более ранняя работа без даты визита. Проверьте, не повторный ли это клиент.',
     !phone && (phones.length ? 'В Jobber нет номера клиента, только номер Thumbtack.' : 'В Jobber нет номера клиента.'),
     listed && `Похоже на запись в списке: ${named(listed.name)}. Проверьте, не один ли это человек.`,
     earlier && `В Jobber есть похожий клиент с более ранней работой: ${named(earlier.client!.name)}. Проверьте, не повторный ли это клиент.`,
-    isComputerJob(job) && 'Работа по компьютерам, а текст от Handlyr.',
+    isComputerJob(title) && 'Работа по компьютерам, а текст от Handlyr.',
   ].filter((r) => typeof r === 'string');
 
   const parsed = parseFields({
